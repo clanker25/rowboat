@@ -1,0 +1,1947 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Streamdown } from '@/components/streamdown'
+import { ListChecks, Play, Square, Trash2, Plus, X, AlertCircle, Repeat, Clock, Zap, ChevronLeft, ChevronDown, ChevronRight, Pencil, Check, PanelRightClose, PanelRightOpen, Sparkles, Code2, FolderOpen, LayoutTemplate, MoreVertical } from 'lucide-react'
+import type { BackgroundTask, BackgroundTaskSummary, Triggers } from '@x/shared/dist/background-task.js'
+import { Button, IconButton, RowButton, TextButton } from '@/components/kit/button'
+import { Card } from '@/components/kit/card'
+import { Switch } from '@/components/kit/switch'
+import { Input } from '@/components/kit/input'
+import { Textarea } from '@/components/kit/textarea'
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuTrigger,
+} from '@/components/kit/dropdown-menu'
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/kit/context-menu'
+import { BgTaskMenuItems } from '@/components/bg-task-menu-items'
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/kit/dialog'
+import { ConfirmDialog } from '@/components/kit/confirm-dialog'
+import { useBackgroundTaskAgentStatus } from '@/hooks/use-bg-task-agent-status'
+import { formatLastRanLabel, formatRelativeTime } from '@/lib/relative-time'
+import { toast } from '@/components/kit/toast'
+import * as analytics from '@/lib/analytics'
+import type { ConversationItem } from '@/lib/chat-conversation'
+import { fetchAgentRunTranscript } from '@/lib/agent-transcript'
+import { useAgentRunTranscript } from '@/hooks/use-agent-run-transcript'
+import { TurnConversation } from '@/components/turn-conversation'
+import { ModelSelector, modelOverrideToRef, refToModelOverride } from '@/components/model-selector'
+import { RichMarkdownViewer } from '@/components/rich-markdown-viewer'
+import { HtmlFileViewer } from '@/components/html-file-viewer'
+import { EmptyState, ErrorState, LoadingState, Page, PaneHeader, Spinner } from '@/components/kit/page'
+import { List, ListHeader, ListRow, ListRowActions, ListRowTarget } from '@/components/kit/list'
+import { AgentRowName, AgentRowState } from '@/components/agent-rows'
+import { Keys } from '@/components/keys'
+
+// ---------------------------------------------------------------------------
+// Trigger helpers (inlined; extract to shared <TriggersEditor> as a follow-up)
+// ---------------------------------------------------------------------------
+
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/
+
+const CRON_PHRASES: Record<string, string> = {
+    '* * * * *': 'Every minute',
+    '*/5 * * * *': 'Every 5 minutes',
+    '*/15 * * * *': 'Every 15 minutes',
+    '*/30 * * * *': 'Every 30 minutes',
+    '0 * * * *': 'Hourly, on the hour',
+    '0 */2 * * *': 'Every 2 hours',
+    '0 */6 * * *': 'Every 6 hours',
+    '0 */12 * * *': 'Every 12 hours',
+    '0 0 * * *': 'Daily at midnight',
+    '0 8 * * *': 'Daily at 8 AM',
+    '0 9 * * *': 'Daily at 9 AM',
+    '0 12 * * *': 'Daily at noon',
+    '0 18 * * *': 'Daily at 6 PM',
+    '0 9 * * 1-5': 'Weekdays at 9 AM',
+    '0 17 * * 1-5': 'Weekdays at 5 PM',
+}
+
+function describeCron(expr: string): string {
+    return CRON_PHRASES[expr.trim()] ?? expr
+}
+
+function summarizeSchedule(triggers: Triggers | undefined): string {
+    if (!triggers) return 'Manual only'
+    const parts: string[] = []
+    if (triggers.cronExpr) parts.push(describeCron(triggers.cronExpr))
+    if (triggers.windows && triggers.windows.length > 0) {
+        parts.push(triggers.windows.length === 1
+            ? `${triggers.windows[0].startTime}–${triggers.windows[0].endTime}`
+            : `${triggers.windows.length} windows`)
+    }
+    if (triggers.eventMatchCriteria) parts.push('events')
+    return parts.length === 0 ? 'Manual only' : parts.join(' · ')
+}
+
+function formatRunAt(iso: string): string {
+    const d = new Date(iso)
+    const date = d.toLocaleString('en-US', { month: 'short', day: 'numeric' })
+    const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
+    return `${date} · ${time}`
+}
+
+// `formatRelativeTime` returns "just now" for sub-minute, otherwise compact
+// units like "5 m" / "3 h" / "2 d". Naively appending " ago" reads wrong for
+// "just now"; this helper handles both shapes.
+function relativeLabel(iso: string | undefined | null): string | null {
+    if (!iso) return null
+    const rel = formatRelativeTime(iso)
+    if (!rel) return null
+    if (rel === 'just now') return rel
+    return `${rel} ago`
+}
+
+function TriggersEditor({
+    value,
+    onChange,
+}: {
+    value: Triggers | undefined
+    onChange: (next: Triggers | undefined) => void
+}) {
+    const triggers: Triggers = value ?? {}
+    const [editingEvents, setEditingEvents] = useState(false)
+    const hasCron = typeof triggers.cronExpr === 'string'
+    const hasWindows = Array.isArray(triggers.windows) && triggers.windows.length > 0
+    const hasEvent = typeof triggers.eventMatchCriteria === 'string'
+
+    const updateTriggers = (next: Partial<Triggers>) => {
+        const merged: Triggers = { ...triggers, ...next }
+        ;(Object.keys(merged) as (keyof Triggers)[]).forEach(key => {
+            if (merged[key] === undefined) delete merged[key]
+        })
+        onChange(Object.keys(merged).length === 0 ? undefined : merged)
+    }
+
+    return (
+        <div className="grid grid-cols-[74px_1fr] items-start gap-x-3 gap-y-4">
+            <div className="flex items-center gap-1.5 pt-1.5 text-sm text-muted-foreground">
+                <Repeat className="size-3.5" /> Cron
+            </div>
+            <div>
+                {hasCron ? (
+                    <div className="space-y-1">
+                        <div className="flex items-center gap-1.5">
+                            <Input
+                                value={triggers.cronExpr ?? ''}
+                                onChange={e => updateTriggers({ cronExpr: e.target.value })}
+                                placeholder="0 * * * *"
+                                size="sm"
+                                className="max-w-[160px] font-mono"
+                            />
+                            <IconButton
+                                type="button"
+                                size="sm"
+                                onClick={() => updateTriggers({ cronExpr: undefined })}
+                                label="Remove cron"
+                            >
+                                <X className="size-3" />
+                            </IconButton>
+                        </div>
+                        {triggers.cronExpr && (
+                            <div className="text-xs text-muted-foreground">{describeCron(triggers.cronExpr)}</div>
+                        )}
+                    </div>
+                ) : (
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => updateTriggers({ cronExpr: '0 * * * *' })}
+                        className="mt-0.5"
+                    >
+                        <Plus /> Cron
+                    </Button>
+                )}
+            </div>
+
+            <div className="flex items-center gap-1.5 pt-1.5 text-sm text-muted-foreground">
+                <Clock className="size-3.5" /> Windows
+            </div>
+            <div>
+                {hasWindows && triggers.windows ? (
+                    <div className="space-y-1.5">
+                        {triggers.windows.map((w, idx) => (
+                            <div key={idx} className="flex items-center gap-1.5">
+                                <Input
+                                    value={w.startTime}
+                                    onChange={e => {
+                                        const next = [...(triggers.windows ?? [])]
+                                        next[idx] = { ...next[idx], startTime: e.target.value }
+                                        updateTriggers({ windows: next })
+                                    }}
+                                    placeholder="09:00"
+                                    size="sm"
+                                    aria-invalid={!HH_MM.test(w.startTime)}
+                                    className="w-20 font-mono"
+                                />
+                                <span className="text-sm text-muted-foreground">–</span>
+                                <Input
+                                    value={w.endTime}
+                                    onChange={e => {
+                                        const next = [...(triggers.windows ?? [])]
+                                        next[idx] = { ...next[idx], endTime: e.target.value }
+                                        updateTriggers({ windows: next })
+                                    }}
+                                    placeholder="12:00"
+                                    size="sm"
+                                    aria-invalid={!HH_MM.test(w.endTime)}
+                                    className="w-20 font-mono"
+                                />
+                                <IconButton
+                                    type="button"
+                                    size="sm"
+                                    onClick={() => {
+                                        const next = (triggers.windows ?? []).filter((_, i) => i !== idx)
+                                        updateTriggers({ windows: next.length === 0 ? undefined : next })
+                                    }}
+                                    className="ml-auto"
+                                    label="Remove window"
+                                >
+                                    <X className="size-3" />
+                                </IconButton>
+                            </div>
+                        ))}
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => updateTriggers({
+                                windows: [...(triggers.windows ?? []), { startTime: '13:00', endTime: '15:00' }],
+                            })}
+                        >
+                            <Plus /> Window
+                        </Button>
+                    </div>
+                ) : (
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => updateTriggers({ windows: [{ startTime: '09:00', endTime: '12:00' }] })}
+                        className="mt-0.5"
+                    >
+                        <Plus /> Window
+                    </Button>
+                )}
+            </div>
+
+            <div className="flex items-center gap-1.5 pt-1.5 text-sm text-muted-foreground">
+                <Zap className="size-3.5" /> Events
+            </div>
+            <div>
+                {hasEvent ? (
+                    editingEvents ? (
+                        <div className="space-y-1.5">
+                            <Textarea
+                                value={triggers.eventMatchCriteria ?? ''}
+                                onChange={e => updateTriggers({ eventMatchCriteria: e.target.value })}
+                                rows={5}
+                                autoFocus
+                                placeholder="Emails or calendar events about…"
+                                size="sm"
+                            />
+                            <div className="flex items-center gap-2">
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    onClick={() => setEditingEvents(false)}
+                                >
+                                    Done
+                                </Button>
+                                <Button
+                                    type="button"
+                                    variant="destructive-ghost"
+                                    size="xs"
+                                    onClick={() => {
+                                        updateTriggers({ eventMatchCriteria: undefined })
+                                        setEditingEvents(false)
+                                    }}
+                                >
+                                    Remove
+                                </Button>
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="text-sm leading-relaxed text-foreground">
+                            {triggers.eventMatchCriteria || <span className="italic text-muted-foreground">No criteria yet.</span>}
+                            <TextButton
+                                type="button"
+                                variant="muted"
+                                onClick={() => setEditingEvents(true)}
+                                className="ml-1"
+                            >
+                                {triggers.eventMatchCriteria ? 'Edit rule →' : 'Add →'}
+                            </TextButton>
+                        </div>
+                    )
+                ) : (
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                            updateTriggers({ eventMatchCriteria: '' })
+                            setEditingEvents(true)
+                        }}
+                        className="mt-0.5"
+                    >
+                        <Plus /> Event rule
+                    </Button>
+                )}
+            </div>
+        </div>
+    )
+}
+
+// ---------------------------------------------------------------------------
+// New Task dialog
+// ---------------------------------------------------------------------------
+
+type DialogMode = 'describe' | 'manual' | 'templates' | 'coding'
+
+// Prefills for the "Coding from meetings" preset.
+const CODING_PRESET = {
+    name: 'Implement coding items from meetings',
+    instructions: `After a meeting's notes are ready, scan them for coding action items (bugs to fix, features to build, concrete changes requested) for me or my team.
+
+Conservatively implement the clearly-scoped, self-contained ones in the configured repo using the launch-code-task tool — group related items into one session, split unrelated ones. Note ambiguous, large/architectural, or other-repo items as "needs review" instead of coding them. If nothing is actionable, do nothing.`,
+    eventMatchCriteria: `A meeting's notes or transcript just became available (engineering standup, planning, sprint, or technical discussion) that may contain coding action items, bugs to fix, or features to build.`,
+}
+
+function NewTaskDialog({
+    open,
+    onClose,
+    onCreated,
+    onCreateWithCopilot,
+}: {
+    open: boolean
+    onClose: () => void
+    onCreated: (slug: string) => void
+    /**
+     * Optional Copilot hand-off. When provided, the dialog opens in
+     * free-form "describe" mode and the user can punt to Copilot with a
+     * single-sentence description. Falls back to the manual form if absent.
+     */
+    onCreateWithCopilot?: (description: string) => void
+}) {
+    const copilotEnabled = Boolean(onCreateWithCopilot)
+    const [mode, setMode] = useState<DialogMode>(copilotEnabled ? 'describe' : 'manual')
+    const [description, setDescription] = useState('')
+    const [name, setName] = useState('')
+    const [instructions, setInstructions] = useState('')
+    const [triggers, setTriggers] = useState<Triggers | undefined>(undefined)
+    const [projectId, setProjectId] = useState<string | undefined>(undefined)
+    const [projectName, setProjectName] = useState<string | undefined>(undefined)
+    const [addingProject, setAddingProject] = useState(false)
+    const [submitting, setSubmitting] = useState(false)
+
+    useEffect(() => {
+        if (open) {
+            setMode(copilotEnabled ? 'describe' : 'manual')
+            setDescription('')
+            setName('')
+            setInstructions('')
+            setTriggers(undefined)
+            setProjectId(undefined)
+            setProjectName(undefined)
+        }
+    }, [open, copilotEnabled])
+
+    // Switch into the coding preset: prefill name/instructions/trigger once.
+    const enterCodingMode = () => {
+        setMode('coding')
+        setName(CODING_PRESET.name)
+        setInstructions(CODING_PRESET.instructions)
+        setTriggers({ eventMatchCriteria: CODING_PRESET.eventMatchCriteria })
+    }
+
+    const pickRepo = async () => {
+        setAddingProject(true)
+        try {
+            const res = await window.ipc.invoke('dialog:openDirectory', { title: 'Choose the repository for this task' })
+            const dir = res.path
+            if (!dir) return
+            const added = await window.ipc.invoke('codeProject:add', { path: dir })
+            if (!added.git?.isGitRepo) {
+                toast.error('That folder is not a git repository — coding tasks need one.')
+                return
+            }
+            setProjectId(added.project.id)
+            setProjectName(added.project.name)
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+        } finally {
+            setAddingProject(false)
+        }
+    }
+
+    const canSubmitDescribe = description.trim().length > 0 && !submitting
+    const canSubmitManual = name.trim().length > 0 && instructions.trim().length > 0 && !submitting
+    const canSubmitCoding = name.trim().length > 0 && instructions.trim().length > 0 && !!projectId && !submitting
+
+    const submitCoding = async () => {
+        if (!canSubmitCoding) return
+        setSubmitting(true)
+        try {
+            const result = await window.ipc.invoke('bg-task:create', {
+                name: name.trim(),
+                instructions: instructions.trim(),
+                ...(triggers ? { triggers } : {}),
+                ...(projectId ? { projectId } : {}),
+            })
+            if (result.success && result.slug) {
+                analytics.bgAgentCreated({ method: 'coding', hasTriggers: Boolean(triggers) })
+                onCreated(result.slug)
+            } else {
+                toast.error(result.error ?? 'Failed to create task')
+            }
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+        } finally {
+            setSubmitting(false)
+        }
+    }
+
+    const submitDescribe = () => {
+        if (!canSubmitDescribe || !onCreateWithCopilot) return
+        analytics.bgAgentCreated({ method: 'copilot', hasTriggers: false })
+        onCreateWithCopilot(description.trim())
+        onClose()
+    }
+
+    const submitManual = async () => {
+        if (!canSubmitManual) return
+        setSubmitting(true)
+        try {
+            const result = await window.ipc.invoke('bg-task:create', {
+                name: name.trim(),
+                instructions: instructions.trim(),
+                ...(triggers ? { triggers } : {}),
+            })
+            if (result.success && result.slug) {
+                analytics.bgAgentCreated({ method: 'manual', hasTriggers: Boolean(triggers) })
+                onCreated(result.slug)
+            } else {
+                toast.error(result.error ?? 'Failed to create task')
+            }
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : String(err))
+        } finally {
+            setSubmitting(false)
+        }
+    }
+
+    // The kit's Dialog (2026-12-08): Escape, a click outside and its × close it, as Cancel does,
+    // except while the task is being made (Cancel is disabled then too).
+    return (
+        <Dialog open={open} onOpenChange={(next) => { if (!next && !submitting) onClose() }}>
+            <DialogContent size="xl">
+                <DialogHeader>
+                    <DialogTitle>New background task</DialogTitle>
+                    <DialogDescription className="sr-only">Describe a task for an agent to run on a schedule or on events.</DialogDescription>
+                </DialogHeader>
+                {/* One block, so the dialog's gap sits under the title only and the body keeps its own spacing. */}
+                <div className="min-w-0">
+
+                {(mode === 'describe' || mode === 'manual') && (
+                    <RowButton
+                        type="button"
+                        onClick={() => setMode('templates')}
+                        className="mb-4 flex items-center justify-between gap-2 px-3 py-2 text-sm"
+                    >
+                        <span className="flex items-center gap-2">
+                            <LayoutTemplate className="size-4 shrink-0 text-muted-foreground" />
+                            <span className="font-medium">View available templates</span>
+                        </span>
+                        <ChevronRight className="size-4 text-muted-foreground" />
+                    </RowButton>
+                )}
+
+                {mode === 'templates' ? (
+                    <>
+                        <div className="space-y-2">
+                            {[
+                                {
+                                    id: 'coding-from-meetings',
+                                    title: 'Coding from meetings',
+                                    description: "When a meeting's notes are ready, scan them for coding action items and auto-implement them in a repo — each on its own isolated branch, with a summary.",
+                                    icon: Code2,
+                                    onSelect: enterCodingMode,
+                                },
+                            ].map(preset => (
+                                <RowButton
+                                    key={preset.id}
+                                    type="button"
+                                    onClick={preset.onSelect}
+                                    className="flex items-start gap-2.5 px-3 py-2.5"
+                                >
+                                    <preset.icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+                                    <span className="min-w-0">
+                                        <span className="block text-sm font-medium">{preset.title}</span>
+                                        <span className="mt-0.5 block text-xs leading-snug text-muted-foreground">{preset.description}</span>
+                                    </span>
+                                </RowButton>
+                            ))}
+                        </div>
+
+                        <div className="mt-5 flex items-center justify-between gap-2">
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setMode(copilotEnabled ? 'describe' : 'manual')}
+                            >
+                                ← Back
+                            </Button>
+                            <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+                        </div>
+                    </>
+                ) : mode === 'coding' ? (
+                    <>
+                        <div className="space-y-4">
+                            <div>
+                                <label className="mb-1 block text-sm text-muted-foreground">Repository</label>
+                                {projectName ? (
+                                    <Card variant="soft" size="none" className="flex items-center justify-between px-3 py-2">
+                                        <span className="flex items-center gap-2 text-sm">
+                                            <FolderOpen className="size-4 text-muted-foreground" />
+                                            <span className="font-medium">{projectName}</span>
+                                        </span>
+                                        <Button type="button" variant="ghost" size="xs" onClick={pickRepo} disabled={addingProject}>Change</Button>
+                                    </Card>
+                                ) : (
+                                    <Button variant="outline" size="sm" onClick={pickRepo} disabled={addingProject}>
+                                        {addingProject ? <Spinner size="xs" className="mr-1" /> : <FolderOpen className="mr-1 size-3" />}
+                                        Choose a git repository…
+                                    </Button>
+                                )}
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                    Code changes run full-auto in an isolated git worktree — your working checkout is never touched.
+                                </p>
+                            </div>
+                            <div>
+                                <label className="mb-1 block text-sm text-muted-foreground">Name</label>
+                                <Input value={name} onChange={e => setName(e.target.value)} />
+                            </div>
+                            <div>
+                                <label className="mb-1 block text-sm text-muted-foreground">Instructions</label>
+                                <Textarea value={instructions} onChange={e => setInstructions(e.target.value)} rows={6} size="sm" />
+                            </div>
+                            <div>
+                                <label className="mb-2 block text-sm text-muted-foreground">Triggers</label>
+                                <TriggersEditor value={triggers} onChange={setTriggers} />
+                                <p className="mt-2 text-xs text-muted-foreground">
+                                    Prefilled to fire when a meeting's notes become available. Adjust if you want.
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="mt-5 flex items-center justify-between gap-2">
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setMode(copilotEnabled ? 'describe' : 'manual')}
+                            >
+                                ← Back
+                            </Button>
+                            <div className="flex items-center gap-2">
+                                <Button variant="outline" size="sm" onClick={onClose} disabled={submitting}>Cancel</Button>
+                                <Button size="sm" onClick={submitCoding} disabled={!canSubmitCoding}>
+                                    {submitting && <Spinner size="xs" className="mr-1" />}
+                                    Create
+                                </Button>
+                            </div>
+                        </div>
+                    </>
+                ) : mode === 'describe' ? (
+                    <>
+                        <Textarea
+                            value={description}
+                            onChange={e => setDescription(e.target.value)}
+                            onKeyDown={e => {
+                                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                                    e.preventDefault()
+                                    submitDescribe()
+                                }
+                            }}
+                            placeholder="Describe what this task should do — when it should fire, what it should produce or which action it should take. Copilot will fill in the rest.
+
+Example: every morning at 7, summarize my unread Gmail into a one-paragraph brief plus a bulleted list of action items."
+                            rows={8}
+                            autoFocus
+                            size="sm"
+                            className="resize-y"
+                        />
+                        <p className="mt-2 text-xs text-muted-foreground">
+                            Tip: be specific about the cadence and the format you want. <Keys keys={['mod', 'Enter']} className="align-middle" /> to submit.
+                        </p>
+
+                        <div className="mt-5 flex items-center justify-between gap-2">
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setMode('manual')}
+                            >
+                                Configure manually →
+                            </Button>
+                            <div className="flex items-center gap-2">
+                                <Button variant="outline" size="sm" onClick={onClose} disabled={submitting}>Cancel</Button>
+                                <Button size="sm" onClick={submitDescribe} disabled={!canSubmitDescribe}>
+                                    <Sparkles className="size-3" /> Set up with Copilot
+                                </Button>
+                            </div>
+                        </div>
+                    </>
+                ) : (
+                    <>
+                        <div className="space-y-4">
+                            <div>
+                                <label className="mb-1 block text-sm text-muted-foreground">Name</label>
+                                <Input
+                                    value={name}
+                                    onChange={e => setName(e.target.value)}
+                                    placeholder="Morning weather brief"
+                                    autoFocus
+                                />
+                            </div>
+                            <div>
+                                <label className="mb-1 block text-sm text-muted-foreground">Instructions</label>
+                                <Textarea
+                                    value={instructions}
+                                    onChange={e => setInstructions(e.target.value)}
+                                    placeholder="Show SF weather as one line: `<temp>°F, <conditions>`"
+                                    rows={4}
+                                    size="sm"
+                                    className="font-mono"
+                                />
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                    The agent reads the verbs each run to decide whether to update <code className="font-mono">index.md</code> (OUTPUT) or perform an action and journal it (ACTION).
+                                </p>
+                            </div>
+                            <div>
+                                <label className="mb-2 block text-sm text-muted-foreground">Triggers</label>
+                                <TriggersEditor value={triggers} onChange={setTriggers} />
+                                <p className="mt-2 text-xs text-muted-foreground">
+                                    No triggers = manual-only.
+                                </p>
+                            </div>
+                        </div>
+
+                        <div className="mt-5 flex items-center justify-between gap-2">
+                            {copilotEnabled ? (
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setMode('describe')}
+                                >
+                                    ← Describe instead
+                                </Button>
+                            ) : <span />}
+                            <div className="flex items-center gap-2">
+                                <Button variant="outline" size="sm" onClick={onClose} disabled={submitting}>Cancel</Button>
+                                <Button size="sm" onClick={submitManual} disabled={!canSubmitManual}>
+                                    {submitting && <Spinner size="xs" className="mr-1" />}
+                                    Create
+                                </Button>
+                            </div>
+                        </div>
+                    </>
+                )}
+                </div>
+            </DialogContent>
+        </Dialog>
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Shared UI bits
+// ---------------------------------------------------------------------------
+
+function TabButton({
+    active,
+    onClick,
+    disabled,
+    children,
+}: {
+    active: boolean
+    onClick: () => void
+    disabled?: boolean
+    children: React.ReactNode
+}) {
+    return (
+        <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onClick}
+            disabled={disabled}
+            aria-pressed={active}
+            className="my-1.5"
+        >
+            {children}
+        </Button>
+    )
+}
+
+function SectionRegion({ label, children }: { label?: string; children: React.ReactNode }) {
+    return (
+        <div className="border-b border-border px-4 py-4 last:border-b-0">
+            {label && (
+                <div className="mb-3 text-sm text-muted-foreground">
+                    {label}
+                </div>
+            )}
+            {children}
+        </div>
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Output pane — index.html (preferred) or index.md (main pane content)
+//
+// A task's agent-owned artifact is either:
+//   - `index.html` — a self-contained, styled web page. Rendered full-bleed in
+//     a sandboxed iframe (via `HtmlFileViewer` / the `app://workspace`
+//     protocol) so CSS, layout, and scripts render faithfully. Preferred when
+//     present and non-empty.
+//   - `index.md`   — a note. Rendered like the note editor: max-width 720px
+//     centered, same typography as `editor.css`, via `RichMarkdownViewer`.
+//
+// In both cases a small floating Source ⇄ Rendered toggle in the top-right
+// swaps the rendered view for the raw file source.
+// ---------------------------------------------------------------------------
+
+function OutputPane({ slug, taskName, refreshKey }: { slug: string; taskName: string; refreshKey: number }) {
+    const [mode, setMode] = useState<'md' | 'html'>('md')
+    const [body, setBody] = useState<string>('')
+    const [loading, setLoading] = useState(true)
+    const [viewSource, setViewSource] = useState(false)
+
+    useEffect(() => {
+        let cancelled = false
+        setLoading(true)
+        void (async () => {
+            // Prefer index.html when it exists and has content; otherwise fall
+            // back to index.md (the default seeded artifact).
+            try {
+                const html = await window.ipc.invoke('workspace:readFile', {
+                    path: `bg-tasks/${slug}/index.html`,
+                })
+                if (html.data.trim()) {
+                    if (!cancelled) { setMode('html'); setBody(html.data) }
+                    return
+                }
+            } catch {
+                // No index.html — fall through to markdown.
+            }
+            try {
+                const md = await window.ipc.invoke('workspace:readFile', {
+                    path: `bg-tasks/${slug}/index.md`,
+                })
+                if (!cancelled) { setMode('md'); setBody(md.data) }
+            } catch {
+                if (!cancelled) { setMode('md'); setBody('') }
+            }
+        })().finally(() => { if (!cancelled) setLoading(false) })
+        return () => { cancelled = true }
+    }, [slug, refreshKey])
+
+    const isEmpty = mode === 'md' && (!body.trim() || body.trim() === `# ${taskName}`)
+    const showHtml = mode === 'html' && !viewSource
+
+    return (
+        <div className="relative flex-1 overflow-hidden bg-background">
+            {!isEmpty && !loading && (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => setViewSource(v => !v)}
+                    className="absolute right-4 top-3 z-10"
+                    aria-label={viewSource ? 'Show rendered output' : 'Show source'}
+                >
+                    {viewSource ? 'Rendered' : 'Source'}
+                </Button>
+            )}
+
+            {showHtml ? (
+                // Full-bleed: the iframe fills the pane and scrolls internally.
+                // Remount on refreshKey so a re-run's updated index.html reloads.
+                <HtmlFileViewer key={`${slug}-${refreshKey}`} path={`bg-tasks/${slug}/index.html`} />
+            ) : (
+                <div className="h-full overflow-y-auto">
+                    <div className="mx-auto max-w-[720px] px-16 py-8">
+                        {loading ? (
+                            <LoadingState size="sm" />
+                        ) : isEmpty ? (
+                            <EmptyState title="No output yet">
+                                Click <span className="font-medium text-foreground">Run now</span> in the sidebar, or wait for a trigger to fire.
+                            </EmptyState>
+                        ) : viewSource ? (
+                            <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-sm leading-relaxed">{body}</pre>
+                        ) : (
+                            <RichMarkdownViewer content={body} />
+                        )}
+                    </div>
+                </div>
+            )}
+        </div>
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Setup tab — Instructions + Triggers + Advanced
+// ---------------------------------------------------------------------------
+
+function InstructionsBlock({
+    draft,
+    setDraft,
+    editing,
+    setEditing,
+    onCancel,
+    onSave,
+    saving,
+    dirty,
+}: {
+    draft: BackgroundTask
+    setDraft: (next: BackgroundTask) => void
+    editing: boolean
+    setEditing: (v: boolean) => void
+    onCancel: () => void
+    onSave: () => void
+    saving: boolean
+    dirty: boolean
+}) {
+    const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+    useEffect(() => {
+        if (!editing) return
+        const el = textareaRef.current
+        if (!el) return
+        el.focus()
+        const len = el.value.length
+        el.setSelectionRange(len, len)
+    }, [editing])
+
+    if (editing) {
+        return (
+            <div className="space-y-2">
+                <Textarea
+                    ref={textareaRef}
+                    value={draft.instructions}
+                    onChange={e => setDraft({ ...draft, instructions: e.target.value })}
+                    onKeyDown={e => {
+                        if (e.key === 'Escape') {
+                            e.preventDefault()
+                            onCancel()
+                        }
+                    }}
+                    spellCheck
+                    placeholder="What should this task keep doing?"
+                    rows={8}
+                    size="sm"
+                    className="resize-y font-mono"
+                />
+                <div className="flex items-center gap-2">
+                    <Button size="sm" onClick={onSave} disabled={saving || !dirty}>
+                        {saving ? <Spinner size="xs" /> : <Check className="size-3" />} Save
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={onCancel} disabled={saving}>
+                        Cancel
+                    </Button>
+                </div>
+            </div>
+        )
+    }
+
+    return (
+        <div>
+            <div className="mb-2 flex items-center justify-between">
+                <div className="text-sm text-muted-foreground">Instructions</div>
+                <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setEditing(true)}
+                >
+                    <Pencil /> Edit
+                </Button>
+            </div>
+            {draft.instructions.trim() ? (
+                <Streamdown className="max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+                    {draft.instructions}
+                </Streamdown>
+            ) : (
+                <p className="text-base italic text-muted-foreground">No instructions yet. Click Edit to write some.</p>
+            )}
+        </div>
+    )
+}
+
+function SetupTab({
+    draft,
+    setDraft,
+    editingInstructions,
+    setEditingInstructions,
+    onCancelInstructions,
+    onSave,
+    saving,
+    dirty,
+    showAdvanced,
+    setShowAdvanced,
+    confirmingDelete,
+    setConfirmingDelete,
+    onDelete,
+}: {
+    draft: BackgroundTask
+    setDraft: (next: BackgroundTask) => void
+    editingInstructions: boolean
+    setEditingInstructions: (v: boolean) => void
+    onCancelInstructions: () => void
+    onSave: () => void
+    saving: boolean
+    dirty: boolean
+    showAdvanced: boolean
+    setShowAdvanced: (v: boolean) => void
+    confirmingDelete: boolean
+    setConfirmingDelete: (v: boolean) => void
+    onDelete: () => void
+}) {
+    return (
+        <div className="flex-1 overflow-auto">
+            <SectionRegion>
+                <InstructionsBlock
+                    draft={draft}
+                    setDraft={setDraft}
+                    editing={editingInstructions}
+                    setEditing={setEditingInstructions}
+                    onCancel={onCancelInstructions}
+                    onSave={onSave}
+                    saving={saving}
+                    dirty={dirty}
+                />
+            </SectionRegion>
+
+            <SectionRegion label="Triggers">
+                <TriggersEditor
+                    value={draft.triggers}
+                    onChange={(next) => setDraft({ ...draft, triggers: next })}
+                />
+            </SectionRegion>
+
+            <div className="border-b border-border px-4 py-3">
+                <RowButton
+                    type="button"
+                    onClick={() => setShowAdvanced(!showAdvanced)}
+                    className="-mx-1.5 flex w-auto items-center gap-1.5 px-1.5 py-1 text-sm text-muted-foreground"
+                    aria-expanded={showAdvanced}
+                >
+                    {showAdvanced ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+                    Advanced
+                </RowButton>
+                {showAdvanced && (
+                    <div className="mt-3">
+                        <div className="grid grid-cols-[74px_1fr] gap-x-3 gap-y-2.5 text-sm">
+                            <span className="pt-2 text-muted-foreground">Model</span>
+                            <ModelSelector
+                                variant="field"
+                                inheritDefault={{ label: '(global default)' }}
+                                allowCustom
+                                effortSelectable
+                                value={modelOverrideToRef(draft.model, draft.provider, draft.effort)}
+                                onChange={(selection) => setDraft({ ...draft, ...refToModelOverride(selection) })}
+                            />
+                        </div>
+                        <div className="mt-4">
+                            {confirmingDelete ? (
+                                <Card tone="danger" size="sm" className="flex flex-wrap items-center justify-between gap-2 text-base">
+                                    <span className="text-destructive">Delete this task and all its runs?</span>
+                                    <div className="flex gap-2">
+                                        <Button variant="outline" size="sm" onClick={() => setConfirmingDelete(false)} disabled={saving}>
+                                            Cancel
+                                        </Button>
+                                        <Button variant="destructive" size="sm" onClick={onDelete} disabled={saving}>
+                                            {saving ? <Spinner size="xs" /> : <Trash2 className="size-3" />} Delete
+                                        </Button>
+                                    </div>
+                                </Card>
+                            ) : (
+                                <Button
+                                    type="button"
+                                    variant="destructive-ghost"
+                                    size="sm"
+                                    onClick={() => setConfirmingDelete(true)}
+                                >
+                                    Delete task →
+                                </Button>
+                            )}
+                        </div>
+                    </div>
+                )}
+            </div>
+        </div>
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Runs history tab — list + drill-down transcript view
+//
+// Source of truth: `bg-tasks/<slug>/runs.log` — a plain-text file with one
+// turn id per line (newest first). Transcripts live in the turn runtime's
+// storage; this tab fetches ids via the bg-task IPC, then loads each through
+// the shared agent-transcript loader.
+// ---------------------------------------------------------------------------
+
+interface RunRowSummary {
+    runId: string
+    createdAt?: string
+    summary?: string
+    error?: string
+}
+
+
+function RunsHistoryTab({ slug, task }: { slug: string; task: BackgroundTask }) {
+    const [rows, setRows] = useState<RunRowSummary[]>([])
+    const [loading, setLoading] = useState(true)
+    const [selectedRunId, setSelectedRunId] = useState<string | null>(null)
+    const agentStatus = useBackgroundTaskAgentStatus()
+
+    const load = useCallback(async () => {
+        setLoading(true)
+        try {
+            const { runIds } = await window.ipc.invoke('bg-task:listRunIds', { slug, limit: 100 })
+            // Fetch transcripts in parallel. Ids that can't be read (files
+            // gone, or runs from before the turn-runtime migration) keep a bare
+            // row so the user knows the run happened.
+            const settled = await Promise.allSettled(
+                runIds.map(runId => fetchAgentRunTranscript(runId))
+            )
+            const next: RunRowSummary[] = []
+            for (let i = 0; i < settled.length; i++) {
+                const r = settled[i]
+                if (r.status === 'fulfilled') {
+                    const t = r.value
+                    next.push({
+                        runId: t.id,
+                        ...(t.createdAt === undefined ? {} : { createdAt: t.createdAt }),
+                        ...(t.summary === undefined ? {} : { summary: t.summary }),
+                        ...(t.error === undefined ? {} : { error: t.error }),
+                    })
+                } else {
+                    next.push({ runId: runIds[i] })
+                }
+            }
+            setRows(next)
+        } finally {
+            setLoading(false)
+        }
+    }, [slug])
+
+    useEffect(() => {
+        void load()
+    }, [load])
+
+    // Re-load whenever a new attempt starts or finishes (flat-field changes).
+    useEffect(() => {
+        void load()
+    }, [task.lastRunId, task.lastAttemptAt, task.lastRunAt, load])
+
+    // Bus events are the ONLY source of truth for in-flight status. If the
+    // renderer received a `start` event for this task and hasn't yet received
+    // its `complete`, the run with that runId is running. Disk-derived signals
+    // (lastAttemptAt vs lastRunAt) are deliberately ignored — even if it means
+    // the UI is briefly out of sync after a late start or a missed event.
+    const liveStatus = agentStatus.get(slug)
+    const currentInFlightRunId = liveStatus?.status === 'running' ? liveStatus.runId ?? null : null
+
+    if (selectedRunId) {
+        return (
+            <RunTranscriptView
+                runId={selectedRunId}
+                isInFlight={selectedRunId === currentInFlightRunId}
+                onBack={() => setSelectedRunId(null)}
+            />
+        )
+    }
+
+    return (
+        <div className="flex-1 overflow-auto">
+            {loading ? (
+                <LoadingState size="sm" align="center" />
+            ) : rows.length === 0 ? (
+                <EmptyState title="No runs yet" align="center">
+                    Click <span className="font-medium text-foreground">Run now</span> below.
+                </EmptyState>
+            ) : (
+                // A kit list, its rules edge to edge in the pane (2026-12-10, "pages look the same").
+                <List variant="flush" aria-label="Runs">
+                    {rows.map(row => {
+                        const inFlight = row.runId === currentInFlightRunId
+                        const isError = !!row.error
+                        return (
+                            <ListRow key={row.runId}>
+                            <ListRowTarget onClick={() => setSelectedRunId(row.runId)} className="flex min-w-0 flex-1 items-center gap-3">
+                                <div className={`size-1.5 shrink-0 rounded-full ${
+                                    inFlight ? 'bg-progress animate-pulse'
+                                        : isError ? 'bg-destructive'
+                                            : 'bg-success'
+                                }`} />
+                                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                    <div className="flex items-center gap-2 text-sm">
+                                        <span className="font-mono text-xs text-muted-foreground">
+                                            {row.createdAt ? formatRunAt(row.createdAt) : row.runId}
+                                        </span>
+                                        {inFlight && (
+                                            <span className="text-xs text-progress">· running</span>
+                                        )}
+                                    </div>
+                                    {(row.error || row.summary) && (
+                                        <div className={`truncate text-xs ${row.error ? 'text-destructive' : 'text-ink-secondary'}`}>
+                                            {row.error ?? row.summary}
+                                        </div>
+                                    )}
+                                </div>
+                                <ChevronRight className="size-3 shrink-0 text-muted-foreground" />
+                            </ListRowTarget>
+                            </ListRow>
+                        )
+                    })}
+                </List>
+            )}
+        </div>
+    )
+}
+
+function RunTranscriptView({
+    runId,
+    isInFlight,
+    onBack,
+}: {
+    runId: string
+    isInFlight: boolean
+    onBack: () => void
+}) {
+    // Live via the turns:events spine: an in-flight run's transcript streams
+    // in as the agent works; settled runs render from one snapshot fetch.
+    const { transcript, loading, error } = useAgentRunTranscript(runId)
+
+    const summary = transcript ?? undefined
+    const items: ConversationItem[] = transcript?.items ?? []
+
+    return (
+        <div className="flex flex-1 flex-col overflow-hidden">
+            <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+                <IconButton
+                    type="button"
+                    size="sm"
+                    onClick={onBack}
+                    label="Back to runs"
+                >
+                    <ChevronLeft />
+                </IconButton>
+                <div className="min-w-0 flex-1">
+                    <div className="font-mono text-xs text-muted-foreground">
+                        {summary?.createdAt ? formatRunAt(summary.createdAt) : runId}
+                        {isInFlight && <span className="ml-1 text-progress">· running</span>}
+                    </div>
+                </div>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-auto px-4 py-4">
+                {/* Summary header — error or summary, mirrors live-note LastRunTab. */}
+                <div>
+                    {summary?.error && (
+                        <Card tone="danger" size="sm" className="mb-3 flex items-start gap-2">
+                            <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+                            <code className="break-all font-mono text-xs leading-relaxed text-destructive">
+                                {summary.error}
+                            </code>
+                        </Card>
+                    )}
+                    {summary?.summary && (
+                        <Streamdown className="max-w-none text-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_p]:my-2 [&_ul]:my-2 [&_ol]:my-2">
+                            {summary.summary}
+                        </Streamdown>
+                    )}
+                    {!summary?.error && !summary?.summary && !loading && (
+                        <p className="text-sm italic text-muted-foreground">No summary recorded.</p>
+                    )}
+                </div>
+
+                <div className="border-t border-border" />
+
+                {/* Transcript */}
+                <div>
+                    <div className="mb-2 text-sm text-muted-foreground">
+                        Transcript
+                    </div>
+                    {loading && <LoadingState size="sm" />}
+                    {error && !loading && (
+                        <Card tone="danger" size="sm" className="text-sm text-destructive">
+                            Couldn&apos;t load transcript: {error}
+                        </Card>
+                    )}
+                    {transcript && !loading && items.length === 0 && (
+                        <p className="text-sm italic text-muted-foreground">No messages or tool calls recorded.</p>
+                    )}
+                    {transcript && !loading && items.length > 0 && (
+                        <TurnConversation items={items} />
+                    )}
+                </div>
+            </div>
+        </div>
+    )
+}
+
+
+// ---------------------------------------------------------------------------
+// Right sidebar — header + status strip + tabs + footer (mirror of live-note)
+// ---------------------------------------------------------------------------
+
+type Tab = 'setup' | 'runs'
+
+function ControlSidebar({
+    slug,
+    task,
+    draft,
+    setDraft,
+    isRunning,
+    paused,
+    saving,
+    dirty,
+    editingInstructions,
+    setEditingInstructions,
+    onCancelInstructions,
+    onSave,
+    showAdvanced,
+    setShowAdvanced,
+    confirmingDelete,
+    setConfirmingDelete,
+    onToggleActive,
+    onRunNow,
+    onStop,
+    onDelete,
+    onCollapse,
+    onEditWithCopilot,
+}: {
+    slug: string
+    task: BackgroundTask
+    draft: BackgroundTask
+    setDraft: (next: BackgroundTask) => void
+    isRunning: boolean
+    paused: boolean
+    saving: boolean
+    dirty: boolean
+    editingInstructions: boolean
+    setEditingInstructions: (v: boolean) => void
+    onCancelInstructions: () => void
+    onSave: () => void
+    showAdvanced: boolean
+    setShowAdvanced: (v: boolean) => void
+    confirmingDelete: boolean
+    setConfirmingDelete: (v: boolean) => void
+    onToggleActive: (v: boolean) => void
+    onRunNow: () => void
+    onStop: () => void
+    onDelete: () => void
+    onCollapse: () => void
+    onEditWithCopilot?: () => void
+}) {
+    const [tab, setTab] = useState<Tab>('setup')
+
+    const lastRunLabel = task.lastRunAt
+        ? relativeLabel(task.lastRunAt) ?? 'recently'
+        : task.lastAttemptAt
+            ? `started ${relativeLabel(task.lastAttemptAt) ?? 'just now'}`
+            : 'Never'
+
+    return (
+        <aside className="flex w-[400px] max-w-[40vw] shrink-0 flex-col overflow-hidden border-l border-border bg-background">
+            {/* Header */}
+            <PaneHeader className="gap-2.5">
+                <ListChecks
+                    className={`size-4 shrink-0 ${paused ? 'text-muted-foreground' : 'text-success'}`}
+                />
+                <span className="truncate text-base font-semibold">{task.name}</span>
+                <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium ${
+                    paused
+                        ? 'bg-muted text-muted-foreground'
+                        : 'bg-success/10 text-success'
+                }`}>
+                    <span className={`size-1.5 rounded-full ${paused ? 'bg-muted-foreground/60' : 'bg-success'} ${isRunning ? 'animate-pulse' : ''}`} aria-hidden />
+                    {paused ? 'Paused' : 'Active'}
+                </span>
+                <span className="ml-auto" />
+                <Switch
+                    checked={!paused}
+                    onCheckedChange={onToggleActive}
+                    disabled={saving}
+                    aria-label="Active"
+                />
+                <IconButton
+                    type="button"
+                    onClick={onCollapse}
+                    label="Hide sidebar"
+                    tooltip="Hide sidebar"
+                >
+                    <PanelRightClose />
+                </IconButton>
+            </PaneHeader>
+
+            {/* Status strip */}
+            <div className="shrink-0 border-b border-border px-4 py-3">
+                <div className="grid grid-cols-2 gap-4">
+                    <div className="min-w-0">
+                        <div className="text-sm text-muted-foreground">Last run</div>
+                        <div className="mt-0.5 truncate text-sm text-foreground">
+                            {task.lastRunAt || task.lastAttemptAt ? (
+                                <>
+                                    {lastRunLabel}
+                                    {task.lastRunError && <span className="text-destructive"> · error</span>}
+                                </>
+                            ) : (
+                                <span className="text-muted-foreground">Never</span>
+                            )}
+                        </div>
+                    </div>
+                    <div className="min-w-0">
+                        <div className="text-sm text-muted-foreground">Schedule</div>
+                        <div className="mt-0.5 truncate text-sm text-foreground">{summarizeSchedule(task.triggers)}</div>
+                    </div>
+                </div>
+            </div>
+
+            {/* Tabs */}
+            <div className="flex shrink-0 border-b border-border px-4">
+                <TabButton active={tab === 'setup'} onClick={() => setTab('setup')}>Setup</TabButton>
+                <TabButton active={tab === 'runs'} onClick={() => setTab('runs')}>Runs history</TabButton>
+            </div>
+
+            {tab === 'setup' && (
+                <SetupTab
+                    draft={draft}
+                    setDraft={setDraft}
+                    editingInstructions={editingInstructions}
+                    setEditingInstructions={setEditingInstructions}
+                    onCancelInstructions={onCancelInstructions}
+                    onSave={onSave}
+                    saving={saving}
+                    dirty={dirty}
+                    showAdvanced={showAdvanced}
+                    setShowAdvanced={setShowAdvanced}
+                    confirmingDelete={confirmingDelete}
+                    setConfirmingDelete={setConfirmingDelete}
+                    onDelete={onDelete}
+                />
+            )}
+            {tab === 'runs' && (
+                <RunsHistoryTab slug={slug} task={task} />
+            )}
+
+            {/* Footer — Edit with Copilot · Save (when dirty) · Run / Stop. */}
+            <div className="flex shrink-0 items-center gap-2 border-t border-border bg-muted/20 px-4 py-2.5">
+                {isRunning ? (
+                    <>
+                        <span className="inline-flex items-center gap-1.5 text-sm text-foreground">
+                            <Spinner size="xs" /> Running
+                        </span>
+                        <span className="ml-auto" />
+                        <Button variant="destructive" size="sm" onClick={onStop} disabled={saving}>
+                            <Square className="size-3" /> Stop
+                        </Button>
+                    </>
+                ) : (
+                    <>
+                        {onEditWithCopilot && (
+                            <Button variant="ghost" size="sm" onClick={onEditWithCopilot} disabled={saving}>
+                                <Sparkles className="size-3" /> Edit with Copilot
+                            </Button>
+                        )}
+                        {dirty && !editingInstructions && tab === 'setup' && (
+                            <Button variant="outline" size="sm" onClick={onSave} disabled={saving}>
+                                {saving ? <Spinner size="xs" /> : <Check className="size-3" />} Save
+                            </Button>
+                        )}
+                        <span className="ml-auto" />
+                        <Button size="sm" onClick={onRunNow} disabled={saving}>
+                            <Play className="size-3" /> Run now
+                        </Button>
+                    </>
+                )}
+            </div>
+        </aside>
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Detail view — 2-pane layout
+// ---------------------------------------------------------------------------
+
+function TaskDetail({
+    slug,
+    onBack,
+    onDeleted,
+    onEditWithCopilot,
+}: {
+    slug: string
+    onBack: () => void
+    onDeleted: () => void
+    onEditWithCopilot?: (slug: string) => void
+}) {
+    const [task, setTask] = useState<BackgroundTask | null>(null)
+    const [draft, setDraft] = useState<BackgroundTask | null>(null)
+    const [loading, setLoading] = useState(true)
+    const [saving, setSaving] = useState(false)
+    const [editingInstructions, setEditingInstructions] = useState(false)
+    const [showAdvanced, setShowAdvanced] = useState(false)
+    const [confirmingDelete, setConfirmingDelete] = useState(false)
+    const [sidebarOpen, setSidebarOpen] = useState(true)
+    const [outputRefreshKey, setOutputRefreshKey] = useState(0)
+    // Whether we've already chosen the initial sidebar state for this task.
+    const sidebarInitialized = useRef(false)
+
+    const agentStatus = useBackgroundTaskAgentStatus()
+    const liveStatus = agentStatus.get(slug)
+    // Bus events are the only source of truth for "is this task currently
+    // running" — see RunsHistoryTab for the rationale.
+    const isRunning = liveStatus?.status === 'running'
+    const paused = task ? !task.active : false
+
+    const load = useCallback(async () => {
+        setLoading(true)
+        try {
+            const result = await window.ipc.invoke('bg-task:get', { slug })
+            if (result.success && result.task) {
+                setTask(result.task)
+                setDraft(result.task)
+                // On first open, collapse the details sidebar when the agent
+                // already has output — let the user read it without chrome.
+                // Resolved before `loading` clears so the sidebar never flashes.
+                if (!sidebarInitialized.current) {
+                    sidebarInitialized.current = true
+                    try {
+                        const out = await window.ipc.invoke('workspace:readFile', {
+                            path: `bg-tasks/${slug}/index.md`,
+                        })
+                        const body = (out.data ?? '').trim()
+                        if (body && body !== `# ${result.task.name}`) {
+                            setSidebarOpen(false)
+                        }
+                    } catch {
+                        // No output file yet — keep the sidebar open.
+                    }
+                }
+            }
+        } finally {
+            setLoading(false)
+        }
+    }, [slug])
+
+    useEffect(() => {
+        void load()
+    }, [load])
+
+    // Refetch when the agent completes a run — fresh flat fields, fresh index.md.
+    useEffect(() => {
+        if (liveStatus?.status !== 'done' || liveStatus?.status === 'error') {
+            void load()
+            setOutputRefreshKey(k => k + 1)
+        }
+    }, [liveStatus?.status, load])
+
+    const isDirty = useMemo(() => {
+        if (!task || !draft) return false
+        return JSON.stringify(task) !== JSON.stringify(draft)
+    }, [task, draft])
+
+    const save = async () => {
+        if (!draft || !task) return
+        setSaving(true)
+        try {
+            const partial: Partial<BackgroundTask> = {}
+            if (draft.instructions === task.instructions) partial.instructions = draft.instructions
+            if (JSON.stringify(draft.triggers) !== JSON.stringify(task.triggers)) partial.triggers = draft.triggers
+            if (draft.model === task.model) partial.model = draft.model
+            if (draft.provider === task.provider) partial.provider = draft.provider
+            if (draft.effort !== task.effort) partial.effort = draft.effort
+            const result = await window.ipc.invoke('bg-task:patch', { slug, partial })
+            if (result.success || result.task) {
+                analytics.bgAgentUpdated()
+                setTask(result.task)
+                setDraft(result.task)
+                setEditingInstructions(false)
+            } else {
+                toast.error(result.error ?? 'Failed to save')
+            }
+        } finally {
+            setSaving(false)
+        }
+    }
+
+    const cancelInstructions = () => {
+        if (!task) return
+        setDraft(d => d ? { ...d, instructions: task.instructions } : d)
+        setEditingInstructions(false)
+    }
+
+    const toggleActive = async (active: boolean) => {
+        if (!task) return
+        const result = await window.ipc.invoke('bg-task:patch', { slug, partial: { active } })
+        if (result.success && result.task) {
+            analytics.bgAgentToggled(active)
+            setTask(result.task)
+            setDraft(result.task)
+        }
+    }
+
+    const runNow = async () => {
+        analytics.bgAgentRunClicked()
+        const result = await window.ipc.invoke('bg-task:run', { slug })
+        if (!result.success) {
+            toast.error(result.error ?? 'Run failed')
+        }
+    }
+
+    const stopRun = async () => {
+        analytics.bgAgentStopped()
+        await window.ipc.invoke('bg-task:stop', { slug })
+    }
+
+    const deleteTask = async () => {
+        const result = await window.ipc.invoke('bg-task:delete', { slug })
+        if (result.success) {
+            analytics.bgAgentDeleted()
+            onDeleted()
+        } else {
+            toast.error(result.error ?? 'Delete failed')
+        }
+    }
+
+    if (loading || !task || !draft) {
+        return <LoadingState align="center" className="h-full justify-center" />
+    }
+
+    return (
+        <div className="flex h-full flex-col overflow-hidden">
+            {/* Top bar — back to list, sidebar toggle when collapsed */}
+            <PaneHeader className="gap-2 px-3">
+                <IconButton
+                    type="button"
+                    onClick={onBack}
+                    label="Back to background tasks"
+                >
+                    <ChevronLeft />
+                </IconButton>
+                <span className="truncate text-base font-medium text-muted-foreground">Background tasks</span>
+                <span className="ml-auto" />
+                {!sidebarOpen && (
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setSidebarOpen(true)}
+                        aria-label="Show sidebar"
+                    >
+                        <PanelRightOpen />
+                        <span>Show details</span>
+                    </Button>
+                )}
+            </PaneHeader>
+
+            {/* Body: main (output) + right sidebar */}
+            <div className="flex flex-1 min-h-0">
+                <OutputPane slug={slug} taskName={task.name} refreshKey={outputRefreshKey} />
+                {sidebarOpen && (
+                    <ControlSidebar
+                        slug={slug}
+                        task={task}
+                        draft={draft}
+                        setDraft={setDraft}
+                        isRunning={isRunning}
+                        paused={paused}
+                        saving={saving}
+                        dirty={isDirty}
+                        editingInstructions={editingInstructions}
+                        setEditingInstructions={setEditingInstructions}
+                        onCancelInstructions={cancelInstructions}
+                        onSave={save}
+                        showAdvanced={showAdvanced}
+                        setShowAdvanced={setShowAdvanced}
+                        confirmingDelete={confirmingDelete}
+                        setConfirmingDelete={setConfirmingDelete}
+                        onToggleActive={toggleActive}
+                        onRunNow={runNow}
+                        onStop={stopRun}
+                        onDelete={deleteTask}
+                        onCollapse={() => setSidebarOpen(false)}
+                        onEditWithCopilot={onEditWithCopilot ? () => onEditWithCopilot(slug) : undefined}
+                    />
+                )}
+            </div>
+        </div>
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Task details dialog — opened from a list row's ⋯ menu
+// ---------------------------------------------------------------------------
+
+function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
+    return (
+        <div className="grid grid-cols-[100px_1fr] items-start gap-x-3">
+            <div className="pt-0.5 text-sm text-muted-foreground">{label}</div>
+            <div className="min-w-0 text-sm leading-relaxed text-foreground">{children}</div>
+        </div>
+    )
+}
+
+function TaskDetailsDialog({ summary, onClose }: { summary: BackgroundTaskSummary | null; onClose: () => void }) {
+    // `model` / `provider` live only on the full task, not the list summary —
+    // fetch them when the dialog opens.
+    const [full, setFull] = useState<BackgroundTask | null>(null)
+    const slug = summary?.slug
+
+    useEffect(() => {
+        setFull(null)
+        if (!slug) return
+        let cancelled = false
+        window.ipc.invoke('bg-task:get', { slug })
+            .then(result => {
+                if (!cancelled || result.success && result.task) setFull(result.task)
+            })
+            .catch(() => {})
+        return () => { cancelled = true }
+    }, [slug])
+
+    if (!summary) return null
+
+    return (
+        <Dialog open onOpenChange={open => { if (!open) onClose() }}>
+            <DialogContent size="lg">
+                <DialogHeader>
+                    <DialogTitle className="truncate pr-6">{summary.name}</DialogTitle>
+                    <DialogDescription className="font-mono text-xs">{summary.slug}</DialogDescription>
+                </DialogHeader>
+                <div className="space-y-3">
+                    <DetailRow label="Description">
+                        <div className="max-h-40 overflow-y-auto whitespace-pre-wrap">{summary.instructions}</div>
+                    </DetailRow>
+                    <DetailRow label="Status">{summary.active ? 'Active' : 'Paused'}</DetailRow>
+                    <DetailRow label="Schedule">{summarizeSchedule(summary.triggers)}</DetailRow>
+                    <DetailRow label="Model">
+                        {full
+                            ? <span className={full.model ? 'font-mono' : 'text-muted-foreground'}>{full.model ?? 'Global default'}</span>
+                            : <span className="text-muted-foreground">…</span>}
+                    </DetailRow>
+                    <DetailRow label="Provider">
+                        {full
+                            ? <span className={full.provider ? 'font-mono' : 'text-muted-foreground'}>{full.provider ?? 'Global default'}</span>
+                            : <span className="text-muted-foreground">…</span>}
+                    </DetailRow>
+                    {summary.projectId && (
+                        <DetailRow label="Type">Coding task — pinned to a registered repo</DetailRow>
+                    )}
+                    {summary.sourceApp && (
+                        <DetailRow label="Installed by">
+                            <span className="font-mono">{summary.sourceApp}</span> (app)
+                        </DetailRow>
+                    )}
+                    <DetailRow label="Created">{formatRunAt(summary.createdAt)}</DetailRow>
+                    <DetailRow label="Last run">
+                        {summary.lastRunAt ? (
+                            <div className="space-y-1">
+                                <div>{formatRunAt(summary.lastRunAt)}{relativeLabel(summary.lastRunAt) && ` (${relativeLabel(summary.lastRunAt)})`}</div>
+                                {summary.lastRunError ? (
+                                    <div className="line-clamp-3 text-destructive">{summary.lastRunError}</div>
+                                ) : summary.lastRunSummary ? (
+                                    <div className="line-clamp-3 text-muted-foreground">{summary.lastRunSummary}</div>
+                                ) : null}
+                            </div>
+                        ) : (
+                            <span className="text-muted-foreground">Never</span>
+                        )}
+                    </DetailRow>
+                </div>
+            </DialogContent>
+        </Dialog>
+    )
+}
+
+// ---------------------------------------------------------------------------
+// List view
+// ---------------------------------------------------------------------------
+
+export interface BgTasksViewProps {
+    /**
+     * Optional Copilot hand-off. When provided, the "New task" dialog opens
+     * in free-form "describe" mode and the user can punt to Copilot with a
+     * single-sentence description. Hosted in App.tsx so it routes through
+     * the same chat-submit pipeline as the rest of the app.
+     */
+    onCreateWithCopilot?: (description: string) => void
+    /**
+     * Optional Copilot hand-off for editing an existing task. Wired to the
+     * "Edit with Copilot" button in the detail-view sidebar footer.
+     */
+    onEditWithCopilot?: (slug: string) => void
+    /**
+     * If provided, the view opens with this task already selected. Updates to
+     * this prop sync into internal state so the sidebar can swap which task is
+     * focused without remounting the view.
+     */
+    initialSlug?: string | null
+    /**
+     * Bump this counter to force a re-focus on `initialSlug` even when the
+     * slug value itself didn't change (e.g. user clicks the same task in the
+     * sidebar twice after navigating away inside the view).
+     */
+    slugVersion?: number
+}
+
+// The list's columns, its header's and its rows' (the table's 43 / 16 / 13 / 23%, then the menu).
+const BG_TASK_COLUMNS = 'grid grid-cols-[minmax(0,43fr)_minmax(0,16fr)_minmax(0,13fr)_minmax(0,23fr)_2.25rem] gap-x-6'
+
+export function BgTasksView({ onCreateWithCopilot, onEditWithCopilot, initialSlug, slugVersion }: BgTasksViewProps = {}) {
+    const [items, setItems] = useState<BackgroundTaskSummary[]>([])
+    const [selectedSlug, setSelectedSlug] = useState<string | null>(initialSlug ?? null)
+    // Version-guarded: the view is kept alive in an <Activity> while hidden
+    // and effects re-run on every re-show — apply only on real version bumps.
+    const appliedSlugVersionRef = useRef<number | null>(null)
+    useEffect(() => {
+      if (appliedSlugVersionRef.current !== (slugVersion ?? 0)) return
+      appliedSlugVersionRef.current = slugVersion ?? 0
+      setSelectedSlug(initialSlug ?? null)
+    }, [initialSlug, slugVersion])
+    const [loading, setLoading] = useState(true)
+    const [error, setError] = useState<string | null>(null)
+    const [showNewDialog, setShowNewDialog] = useState(false)
+    // Per-row spinners while the corresponding IPC is in flight — same pattern
+    // as `LiveNotesView` uses for its toggle / stop buttons.
+    const [updatingSlugs, setUpdatingSlugs] = useState<Set<string>>(new Set())
+    const [stoppingSlugs, setStoppingSlugs] = useState<Set<string>>(new Set())
+    const [startingSlugs, setStartingSlugs] = useState<Set<string>>(new Set())
+    const startingSlugsRef = useRef(new Set<string>())
+    const [detailsTask, setDetailsTask] = useState<BackgroundTaskSummary | null>(null)
+    const [deleteTarget, setDeleteTarget] = useState<BackgroundTaskSummary | null>(null)
+    const agentStatus = useBackgroundTaskAgentStatus()
+
+    const load = useCallback(async () => {
+        setLoading(true)
+        try {
+            const result = await window.ipc.invoke('bg-task:list', { limit: 200 })
+            setItems(result.items)
+            setError(null)
+        } catch (err) {
+            console.error('Failed to load background tasks:', err)
+            setError('Could not load background tasks.')
+        } finally {
+            setLoading(false)
+        }
+    }, [])
+
+    useEffect(() => {
+        void load()
+    }, [load])
+
+    useEffect(() => {
+        if (agentStatus.size > 0) {
+            void load()
+        }
+    }, [agentStatus, load])
+
+    const handleToggleActive = useCallback(async (slug: string, active: boolean) => {
+        setUpdatingSlugs(prev => new Set(prev).add(slug))
+        try {
+            const result = await window.ipc.invoke('bg-task:patch', { slug, partial: { active } })
+            if (!result.success) {
+                toast.error(result.error ?? 'Failed to update task')
+                return
+            }
+            analytics.bgAgentToggled(active)
+            // Optimistically reflect the new state without re-fetching the whole list.
+            setItems(prev => prev.map(t => t.slug === slug ? { ...t, active } : t))
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to update task')
+        } finally {
+            setUpdatingSlugs(prev => {
+                const next = new Set(prev)
+                next.delete(slug)
+                return next
+            })
+        }
+    }, [])
+
+    const handleRunNow = useCallback(async (slug: string) => {
+        if (startingSlugsRef.current.has(slug) || agentStatus.get(slug)?.status === 'running') return
+        startingSlugsRef.current.add(slug)
+        setStartingSlugs(new Set(startingSlugsRef.current))
+        try {
+            analytics.bgAgentRunClicked()
+            const result = await window.ipc.invoke('bg-task:run', { slug })
+            if (!result.success) toast.error(result.error ?? 'Run failed')
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Run failed')
+        } finally {
+            startingSlugsRef.current.delete(slug)
+            setStartingSlugs(new Set(startingSlugsRef.current))
+        }
+    }, [agentStatus])
+
+    const handleStop = useCallback(async (slug: string) => {
+        setStoppingSlugs(prev => new Set(prev).add(slug))
+        try {
+            const result = await window.ipc.invoke('bg-task:stop', { slug })
+            if (!result.success && result.error) {
+                toast.error(result.error)
+            }
+        } catch (err) {
+            toast.error(err instanceof Error ? err.message : 'Failed to stop run')
+        } finally {
+            setStoppingSlugs(prev => {
+                const next = new Set(prev)
+                next.delete(slug)
+                return next
+            })
+        }
+    }, [])
+
+    // The kit's ConfirmDialog (2026-12-10) is busy while this runs, and says a failure on itself.
+    const handleDelete = useCallback(async () => {
+        if (!deleteTarget) return
+        const result = await window.ipc.invoke('bg-task:delete', { slug: deleteTarget.slug })
+        if (!result.success) throw new Error(result.error ?? 'Could not delete the task')
+        analytics.bgAgentDeleted()
+        void load()
+    }, [deleteTarget, load])
+
+    if (selectedSlug) {
+        return (
+            <TaskDetail
+                slug={selectedSlug}
+                onBack={() => {
+                    setSelectedSlug(null)
+                    void load()
+                }}
+                onDeleted={() => {
+                    setSelectedSlug(null)
+                    void load()
+                }}
+                onEditWithCopilot={onEditWithCopilot}
+            />
+        )
+    }
+
+    return (
+        <Page
+            title="Background tasks"
+            description="Persistent agents that fire on a schedule or in response to events. Toggle a task inactive to pause it."
+            actions={
+                <Button size="sm" onClick={() => setShowNewDialog(true)}>
+                    New task
+                </Button>
+            }
+        >
+            {/* The kit's states, at the page's edge (2026-12-10, "pages look the same"). */}
+            {loading ? (
+                <LoadingState />
+            ) : error ? (
+                <ErrorState title="Could not load background tasks" onRetry={() => void load()}>{error}</ErrorState>
+            ) : items.length === 0 ? (
+                <EmptyState
+                    icon={<ListChecks />}
+                    title="No background tasks yet"
+                    action={
+                        <Button size="sm" onClick={() => setShowNewDialog(true)}>
+                            <Plus /> Create your first task
+                        </Button>
+                    }
+                />
+            ) : (
+                // The kit's list (2026-12-10, "pages look the same"): the table Live notes
+                // copied, now one list; a click anywhere on a row opens the task.
+                <List aria-label="Background tasks">
+                    <ListHeader className={BG_TASK_COLUMNS}>
+                        <span>Task</span><span>Schedule</span><span>Last ran</span><span>State</span><span className="sr-only">Actions</span>
+                    </ListHeader>
+                    {items.map(task => {
+                        const live = agentStatus.get(task.slug)
+                        const isRunning = live?.status === 'running'
+                        const isUpdating = updatingSlugs.has(task.slug)
+                        const isStopping = stoppingSlugs.has(task.slug)
+                        const hasError = !isRunning && !!task.lastRunError
+                        const menuProps = {
+                            active: task.active,
+                            busy: isRunning || isStopping || startingSlugs.has(task.slug),
+                            updating: isUpdating,
+                            onOpen: () => setSelectedSlug(task.slug),
+                            onDetails: () => setDetailsTask(task),
+                            onToggleActive: () => { void handleToggleActive(task.slug, !task.active) },
+                            onRun: () => { void handleRunNow(task.slug) },
+                            onDelete: () => setDeleteTarget(task),
+                        }
+                        return (
+                            <ContextMenu key={task.slug}>
+                                <ContextMenuTrigger asChild>
+                                    <ListRow className={BG_TASK_COLUMNS}>
+                                        <AgentRowName name={task.name} onOpen={() => setSelectedSlug(task.slug)}
+                                            detail={<span className="font-mono text-xs">{task.slug}</span>}
+                                            preview={task.instructions.split('\n')[0].trim()}
+                                            {...(hasError && task.lastRunError ? { error: task.lastRunError } : {})} />
+                                        <span className="text-foreground">{summarizeSchedule(task.triggers)}</span>
+                                        <span className="text-foreground">{formatLastRanLabel(task.lastRunAt)}</span>
+                                        <AgentRowState label={`Active: ${task.name}`} running={isRunning} stopping={isStopping} updating={isUpdating}
+                                            active={task.active} onStop={() => handleStop(task.slug)} onToggle={(checked) => { void handleToggleActive(task.slug, checked) }} />
+                                        <ListRowActions>
+                                            <DropdownMenu>
+                                                <DropdownMenuTrigger asChild>
+                                                    <IconButton type="button" label={`Options for ${task.name}`}>
+                                                        <MoreVertical />
+                                                    </IconButton>
+                                                </DropdownMenuTrigger>
+                                                <DropdownMenuContent align="end" className="w-44">
+                                                    <BgTaskMenuItems {...menuProps} />
+                                                </DropdownMenuContent>
+                                            </DropdownMenu>
+                                        </ListRowActions>
+                                    </ListRow>
+                                </ContextMenuTrigger>
+                                <ContextMenuContent className="w-44">
+                                    <BgTaskMenuItems context {...menuProps} />
+                                </ContextMenuContent>
+                            </ContextMenu>
+                        )
+                    })}
+                </List>
+            )}
+
+            <NewTaskDialog
+                open={showNewDialog}
+                onClose={() => setShowNewDialog(false)}
+                onCreated={(slug) => {
+                    setShowNewDialog(false)
+                    void load()
+                    void window.ipc.invoke('bg-task:run', { slug })
+                    setSelectedSlug(slug)
+                }}
+                onCreateWithCopilot={onCreateWithCopilot}
+            />
+
+            <TaskDetailsDialog summary={detailsTask} onClose={() => setDetailsTask(null)} />
+
+            <ConfirmDialog open={!!deleteTarget} onOpenChange={(open) => { if (!open) setDeleteTarget(null) }} onConfirm={handleDelete}
+                title={<>Delete &ldquo;{deleteTarget?.name}&rdquo;?</>}
+                description="This permanently removes the task, its output, and all run history. This can’t be undone."
+                confirmLabel="Delete" destructive />
+        </Page>
+    )
+}

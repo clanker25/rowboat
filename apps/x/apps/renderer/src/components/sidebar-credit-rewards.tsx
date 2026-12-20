@@ -1,0 +1,229 @@
+"use client"
+
+import { useCallback, useState } from "react"
+import { Check, ChevronRight, Copy, Gift, UserPlus, X } from "lucide-react"
+import { cn } from "@/lib/utils"
+import { Badge } from "@/components/kit/badge"
+import { Button, IconButton, RowButton } from "@/components/kit/button"
+import { Popover, PopoverArrow, PopoverContent, PopoverTrigger } from "@/components/kit/popover"
+import { useSidebar } from "@/components/kit/sidebar"
+import { CREDIT_ACTIVITY_ICONS, useCreditsState } from "@/hooks/use-credits-state"
+import { formatCreditsAsDollars, type CreditActivityCode } from "@x/shared/dist/credits.js"
+import { SectionTitle } from "@/components/kit/page"
+
+const DISMISSED_KEY = "rowboat.credit-rewards-card-dismissed"
+
+interface SidebarCreditRewardsProps {
+  onOpenEmail?: () => void
+  onOpenMeetings?: () => void
+  onOpenAgents?: () => void
+  onOpenApps?: () => void
+  onConnectAccounts: () => void
+}
+
+/**
+ * Persistent sidebar entry for first-time-action credit rewards: a compact
+ * "Earn $X in credits" pill above the plan card that opens the checklist in
+ * a popover. Rows navigate to where the action happens. Shown only when the
+ * credit-rewards feature flag is on and the user is an eligible (signed-in,
+ * free-tier) account; gone for good once every reward is earned or the user
+ * dismisses it from the popover.
+ */
+export function SidebarCreditRewards({
+  onOpenEmail,
+  onOpenMeetings,
+  onOpenAgents,
+  onOpenApps,
+  onConnectAccounts,
+}: SidebarCreditRewardsProps) {
+  const state = useCreditsState()
+  const [dismissed, setDismissed] = useState(() => localStorage.getItem(DISMISSED_KEY) === "1")
+  const [open, setOpen] = useState(false)
+  // 2026-10-07: hidden while the sidebar is collapsed, since its anchor slides
+  // off-screen and the popover would be cut off.
+  const sidebarCollapsed = useSidebar().state === "collapsed"
+  const [copied, setCopied] = useState(false)
+
+  const handleDismiss = useCallback(() => {
+    localStorage.setItem(DISMISSED_KEY, "1")
+    setDismissed(true)
+    setOpen(false)
+  }, [])
+
+  if (dismissed || !state || !state.enabled || !state.eligible) return null
+
+  const referral = state.referral
+  const inviteSlotsLeft = referral ? Math.max(0, referral.maxClaims - referral.claimsUsed) : 0
+  const remaining = state.activities.filter((a) => !a.claimed)
+  if (remaining.length === 0 && inviteSlotsLeft === 0) return null
+
+  // invites count as one checklist item, earned once every claim slot is used
+  const totalCount = state.activities.length + (referral ? 1 : 0)
+  const earnedCount =
+    state.activities.length - remaining.length + (referral && inviteSlotsLeft === 0 ? 1 : 0)
+  const remainingTotal =
+    remaining.reduce((sum, a) => sum + a.credits, 0) +
+    (referral ? inviteSlotsLeft * referral.referrerCredits : 0)
+
+  const copyInviteCode = async () => {
+    if (!referral) return
+    try {
+      await navigator.clipboard.writeText(referral.code)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch (error) {
+      console.error("Failed to copy invite code:", error)
+    }
+  }
+
+  const actionFor = (code: CreditActivityCode): (() => void) | undefined => {
+    switch (code) {
+      case "first_gmail_connected": return onConnectAccounts
+      case "first_email_sent": return onOpenEmail
+      case "first_meeting_note": return onOpenMeetings
+      case "first_bg_agent": return onOpenAgents
+      case "first_app_built": return onOpenApps
+    }
+  }
+
+  return (
+    <div className="px-3 pt-2">
+      <Popover open={open && !sidebarCollapsed} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <RowButton
+            type="button"
+            className="flex items-center gap-2 px-3 py-2"
+          >
+            <Gift className="size-4 shrink-0 text-warning" />
+            <div className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-medium text-sidebar-foreground">
+                Earn {formatCreditsAsDollars(remainingTotal)} in credits
+              </span>
+              <span className="block text-2xs text-muted-foreground">
+                {earnedCount} of {totalCount} earned
+              </span>
+            </div>
+            <ChevronRight className="size-3 shrink-0 text-ink-faint" />
+          </RowButton>
+        </PopoverTrigger>
+        <PopoverContent side="top" align="start" sideOffset={10} className="w-80 p-0">
+          <PopoverArrow className="fill-popover" />
+          <div className="flex items-start justify-between gap-2 border-b px-4 py-3">
+            <div className="flex items-center gap-2.5">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-warning/15">
+                <Gift className="size-4 text-warning" />
+              </span>
+              <div>
+                <SectionTitle as="h4" size="sm">Earn {formatCreditsAsDollars(remainingTotal)} in credits</SectionTitle>
+                <p className="text-sm text-muted-foreground">
+                  Try these firsts and we&apos;ll credit your account
+                </p>
+              </div>
+            </div>
+            <IconButton
+              type="button"
+              size="xs"
+              onClick={handleDismiss}
+              label="Dismiss earn-credits checklist"
+            >
+              <X className="size-4" />
+            </IconButton>
+          </div>
+          <div className="p-2">
+            {state.activities.map((activity) => {
+              const Icon = CREDIT_ACTIVITY_ICONS[activity.code] ?? Gift
+              const action = actionFor(activity.code)
+              return (
+                <RowButton
+                  key={activity.code}
+                  type="button"
+                  disabled={activity.claimed || !action}
+                  onClick={() => {
+                    setOpen(false)
+                    action?.()
+                  }}
+                  className="group flex items-center gap-2.5 px-2 py-1.5"
+                >
+                  <div
+                    className={cn(
+                      "flex size-6 shrink-0 items-center justify-center rounded-full",
+                      activity.claimed ? "bg-success/15" : "bg-muted",
+                    )}
+                  >
+                    {activity.claimed ? (
+                      <Check className="size-3.5 text-success" />
+                    ) : (
+                      <Icon className="size-3.5 text-muted-foreground" />
+                    )}
+                  </div>
+                  <span
+                    className={cn(
+                      "min-w-0 flex-1 truncate text-sm",
+                      activity.claimed ? "text-muted-foreground line-through" : "font-medium",
+                    )}
+                  >
+                    {activity.title}
+                  </span>
+                  <Badge variant={activity.claimed ? "outline" : "neutral"} size="md" pill className="tabular-nums">
+                    {activity.claimed ? "Earned" : `+${formatCreditsAsDollars(activity.credits)}`}
+                  </Badge>
+                </RowButton>
+              )
+            })}
+          </div>
+          {referral && (
+            <div className="border-t p-2">
+              <div className="flex items-center gap-2.5 px-2 py-1.5">
+                <div
+                  className={cn(
+                    "flex size-6 shrink-0 items-center justify-center rounded-full",
+                    inviteSlotsLeft === 0 ? "bg-success/15" : "bg-muted",
+                  )}
+                >
+                  {inviteSlotsLeft === 0 ? (
+                    <Check className="size-3.5 text-success" />
+                  ) : (
+                    <UserPlus className="size-3.5 text-muted-foreground" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className="block text-sm font-medium">Invite friends</span>
+                  <span className="block text-xs text-muted-foreground">
+                    {referral.claimsUsed} of {referral.maxClaims} joined
+                  </span>
+                </div>
+                <Badge variant={inviteSlotsLeft === 0 ? "outline" : "neutral"} size="md" pill className="tabular-nums">
+                  {inviteSlotsLeft === 0
+                    ? "Earned"
+                    : `+${formatCreditsAsDollars(referral.referrerCredits)} each`}
+                </Badge>
+              </div>
+              {inviteSlotsLeft > 0 && (
+                <div className="mx-2 mb-1 flex items-center gap-2">
+                  <code className="flex-1 truncate rounded-md bg-muted px-2 py-1 text-center font-mono text-sm tracking-wider">
+                    {referral.code}
+                  </code>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={copyInviteCode}
+                  >
+                    {copied ? <Check className="size-3 text-success" /> : <Copy />}
+                    {copied ? "Copied" : "Copy"}
+                  </Button>
+                </div>
+              )}
+              {inviteSlotsLeft > 0 && (
+                <p className="mx-2 mb-1 text-xs leading-snug text-muted-foreground">
+                  Share your code — you each get {formatCreditsAsDollars(referral.referrerCredits)} when a
+                  friend signs up and enters it.
+                </p>
+              )}
+            </div>
+          )}
+        </PopoverContent>
+      </Popover>
+    </div>
+  )
+}

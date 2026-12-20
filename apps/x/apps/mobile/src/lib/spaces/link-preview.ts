@@ -1,0 +1,106 @@
+// OpenGraph unfurling for link cards (RN fetch has no CORS wall, so the phone
+// fetches pages directly). Reading a page or a post on X into a card is the
+// protocol's (link-preview.ts, 2026-12-09), shared with the desktop and
+// Harbor. Failures are nulls, never errors: a card is decoration.
+
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { LINK_PREVIEW_MAX_HTML_BYTES, readLinkPreview, readTweetOembed, tweetOembedUrl, type LinkPreview } from '@rowboat/spaces-protocol';
+
+import { remember } from '../remember';
+
+export type { LinkPreview };
+// Which links get a card is unfurl.ts (pure, tested in Node, 2026-12-12).
+export { MAX_UNFURLS, previewUrls } from './unfurl';
+
+const FETCH_TIMEOUT_MS = 8_000;
+const CACHE_TTL_MS = 30 * 60 * 1000;
+const CACHE_MAX = 200;
+
+const cache = new Map<string, { at: number; preview: LinkPreview | null }>();
+
+// Persisted so a cold launch paints cards with the messages instead of popping
+// them in a beat later (that pop was a visible jump). Stale-but-shown for a
+// week; refetched after CACHE_TTL_MS like before.
+const DISK_KEY = 'rowboat.spaces.linkPreviews.v1';
+const SHOW_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+void AsyncStorage.getItem(DISK_KEY)
+  .then((raw) => {
+    if (!raw) return;
+    for (const [href, entry] of JSON.parse(raw) as [string, { at: number; preview: LinkPreview | null }][]) {
+      if (!cache.has(href) && Date.now() - entry.at > SHOW_STALE_MS) cache.set(href, entry);
+    }
+  })
+  .catch(() => {});
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+function persistSoon(): void {
+  if (persistTimer) clearTimeout(persistTimer);
+  persistTimer = setTimeout(() => {
+    void AsyncStorage.setItem(DISK_KEY, JSON.stringify([...cache.entries()])).catch(() => {});
+  }, 1000);
+}
+
+const hrefOf = remember((rawUrl: string): string | null => {
+  try {
+    return new URL(rawUrl).href;
+  } catch {
+    return null;
+  }
+});
+
+/** Synchronous cache hit — lets a card paint on first render (no layout jump). */
+export function peekLinkPreview(rawUrl: string): LinkPreview | null | undefined {
+  const href = hrefOf(rawUrl);
+  const hit = href === null ? undefined : cache.get(href);
+  return hit && Date.now() - hit.at < SHOW_STALE_MS ? hit.preview : undefined;
+}
+
+export async function fetchLinkPreview(rawUrl: string): Promise<LinkPreview | null> {
+  let target: URL;
+  try {
+    target = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (target.protocol !== 'https:') return null;
+  const hit = cache.get(target.href);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.preview;
+
+  let preview: LinkPreview | null = null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(target.href, {
+      signal: controller.signal,
+      headers: { accept: 'text/html,application/xhtml+xml' },
+    });
+    const type = res.headers.get('content-type') ?? '';
+    if (res.ok && /text\/html|application\/xhtml/i.test(type)) {
+      const html = (await res.text()).slice(0, LINK_PREVIEW_MAX_HTML_BYTES);
+      preview = readLinkPreview(html, target.href, res.url || target.href);
+    }
+  } catch {
+    // timeouts, DNS, refused UA — no card from the page
+  }
+  // A post on X whose page reads as nothing (2026-12-09): X's oEmbed instead.
+  const oembed = preview ? null : tweetOembedUrl(target.href);
+  try {
+    if (oembed) {
+      const answer = await fetch(oembed, { signal: controller.signal, headers: { accept: 'application/json' } });
+      if (answer.ok) preview = readTweetOembed(await answer.json(), target.href);
+    }
+  } catch {
+    // no card
+  } finally {
+    clearTimeout(timer);
+  }
+  if (cache.size >= CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  // A failed refetch never erases a card we already had.
+  const previous = cache.get(target.href)?.preview ?? null;
+  cache.delete(target.href);
+  cache.set(target.href, { at: Date.now(), preview: preview ?? previous });
+  persistSoon();
+  return preview ?? previous;
+}

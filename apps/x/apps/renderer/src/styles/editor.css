@@ -1,0 +1,1693 @@
+/* Cascade layers (2026-12-11, "theme hygiene" in rowboat): the one order, stated
+   first in every stylesheet so it holds whichever loads first. See styles/theme.css. */
+@layer theme, base, vendor, components, utilities, overrides;
+/* Tiptap Editor Styles */
+
+@layer components {
+.tiptap-editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* This wrapper is the scroll container */
+.editor-content-wrapper {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  position: relative;
+}
+
+/* Notion-like base typography. The line-height is a variable so the task
+   checkbox can size itself to exactly one text line (see Task Lists). */
+.tiptap-editor .ProseMirror {
+  --editor-line-height: 1.45;
+  font-family: var(--font-ui);
+  font-size: var(--text-lg);
+  line-height: var(--editor-line-height);
+  color: var(--foreground);
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 2rem 4rem;
+  outline: none;
+}
+
+.tiptap-editor .ProseMirror:focus {
+  outline: none;
+}
+
+/* Placeholder */
+.tiptap-editor .ProseMirror p.is-editor-empty:first-child::before {
+  color: var(--muted-foreground);
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+/* Paragraphs */
+.tiptap-editor .ProseMirror p {
+  margin: 1px 0;
+  padding: 3px 2px;
+}
+
+/* Headings */
+.tiptap-editor .ProseMirror h1 {
+  font-size: 1.875em;
+  font-weight: 600;
+  line-height: 1.3;
+  margin-top: 2em;
+  margin-bottom: 4px;
+  padding: 3px 2px;
+}
+
+.tiptap-editor .ProseMirror h2 {
+  font-size: 1.5em;
+  font-weight: 600;
+  line-height: 1.3;
+  margin-top: 1.1em;
+  margin-bottom: 1px;
+  padding: 3px 2px;
+}
+
+.tiptap-editor .ProseMirror h3 {
+  font-size: 1.25em;
+  font-weight: 600;
+  line-height: 1.3;
+  margin-top: 1em;
+  margin-bottom: 1px;
+  padding: 3px 2px;
+}
+
+/* Split pane: the document shares the window with 15px chat prose, so
+   headings step down to compact sizes instead of dwarfing the conversation.
+   The host marks the pane with data-split-pane while a chat sits beside it.
+   Kept above the :first-child reset so that reset still wins at equal
+   specificity. */
+[data-split-pane] .tiptap-editor .ProseMirror h1 {
+  font-size: var(--text-2xl);
+  line-height: 1.25;
+  margin-top: 1.5em;
+}
+
+[data-split-pane] .tiptap-editor .ProseMirror h2 {
+  font-size: var(--text-lg);
+  line-height: 1.3;
+  margin-top: 1.25em;
+}
+
+[data-split-pane] .tiptap-editor .ProseMirror h3 {
+  font-size: var(--text-lg);
+  line-height: 1.3;
+  margin-top: 1.1em;
+}
+
+.tiptap-editor .ProseMirror h1:first-child,
+.tiptap-editor .ProseMirror h2:first-child,
+.tiptap-editor .ProseMirror h3:first-child {
+  margin-top: 0;
+}
+
+/* Lists */
+.tiptap-editor .ProseMirror ul,
+.tiptap-editor .ProseMirror ol {
+  padding-left: 1.625em;
+  margin: 1px 0;
+}
+
+.tiptap-editor .ProseMirror ul {
+  list-style-type: disc;
+}
+
+.tiptap-editor .ProseMirror ol {
+  list-style-type: decimal;
+}
+
+/* 2px per item (4px between neighbours); the paragraph inside drops its own
+   vertical padding so the item, not the paragraph, owns the rhythm. */
+.tiptap-editor .ProseMirror li {
+  padding: 2px 0;
+}
+
+.tiptap-editor .ProseMirror li p {
+  margin: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* Nested lists hang a short step (~18px) in from the parent item's text. */
+.tiptap-editor .ProseMirror li ul,
+.tiptap-editor .ProseMirror li ol {
+  padding-left: 1.125em;
+}
+
+/* Blockquote */
+.tiptap-editor .ProseMirror blockquote {
+  border-left: 3px solid var(--foreground);
+  padding-left: 14px;
+  margin: 4px 0;
+  margin-left: 0;
+  margin-right: 0;
+}
+
+/* Code blocks */
+.tiptap-editor .ProseMirror pre {
+  background: var(--muted);
+  border-radius: var(--radius-xs);
+  padding: 2rem;
+  font-family: var(--font-code);
+  font-size: 0.85em;
+  line-height: 1.5;
+  margin: 8px 0;
+  overflow-x: auto;
+}
+
+.tiptap-editor .ProseMirror pre code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+  color: inherit;
+  border-radius: 0;
+}
+
+/* Inline code */
+.tiptap-editor .ProseMirror code {
+  background: var(--muted);
+  border-radius: var(--radius-xs);
+  padding: 0.2em 0.4em;
+  font-family: var(--font-code);
+  font-size: 0.85em;
+  color: var(--code-ink);
+}
+
+/* Native GFM tables (distinct from the custom tableBlock above) */
+.tiptap-editor .ProseMirror .tableWrapper {
+  overflow-x: auto;
+  margin: 8px 0;
+}
+
+.tiptap-editor .ProseMirror table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--text-sm);
+  margin: 8px 0;
+}
+
+.tiptap-editor .ProseMirror table th,
+.tiptap-editor .ProseMirror table td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  vertical-align: top;
+  box-sizing: border-box;
+  position: relative;
+  min-width: 60px;
+}
+
+.tiptap-editor .ProseMirror table th {
+  background: var(--muted);
+  font-weight: 600;
+  text-align: left;
+}
+
+.tiptap-editor .ProseMirror table p {
+  margin: 0;
+}
+
+.tiptap-editor .ProseMirror table .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--selected);
+  pointer-events: none;
+}
+
+/* Divider */
+.tiptap-editor .ProseMirror hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 8px 0;
+}
+
+/* Links */
+.tiptap-editor .ProseMirror a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--foreground) 40%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.tiptap-editor .ProseMirror a:hover {
+  opacity: 0.8;
+}
+
+/* Strong and Emphasis */
+.tiptap-editor .ProseMirror strong {
+  font-weight: 600;
+}
+
+.tiptap-editor .ProseMirror em {
+  font-style: italic;
+}
+
+.tiptap-editor .ProseMirror s {
+  text-decoration: line-through;
+}
+
+/* Task Lists */
+.tiptap-editor .ProseMirror ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0;
+  margin: 1px 0;
+}
+
+.tiptap-editor .ProseMirror ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5em;
+}
+
+/* The label is exactly one text line tall and centers the box inside it, so
+   the box sits on the cap-height band of the item's first line no matter how
+   the text wraps. */
+.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: calc(var(--editor-line-height) * 1em);
+  margin: 0;
+  cursor: pointer;
+}
+
+.tiptap-editor .ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"] {
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--primary);
+}
+
+.tiptap-editor .ProseMirror ul[data-type="taskList"] li > div {
+  flex: 1;
+}
+
+/* Only the item's own text is struck: nested tasks inside the same content
+   block keep their own checked state. */
+.tiptap-editor .ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div > p {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+/* Nested task lists: same short step as nested bullets. */
+.tiptap-editor .ProseMirror ul[data-type="taskList"] ul[data-type="taskList"] {
+  margin-left: 1.125em;
+}
+
+/* Selection */
+.tiptap-editor .ProseMirror ::selection {
+  background-color: var(--ring);
+  color: var(--background);
+}
+
+/* Toolbar */
+.editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+  align-items: center;
+  /* The section header height; the row still grows when the buttons wrap. */
+  min-height: var(--rowboat-header);
+  gap: 0.25rem;
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--border);
+  background-color: var(--background);
+  flex-shrink: 0;
+}
+
+/* Frontmatter properties panel between toolbar and editor content */
+.frontmatter-properties {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  background-color: var(--background);
+  font-size: var(--text-sm);
+  color: var(--foreground);
+}
+
+.frontmatter-chevron {
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+
+.frontmatter-chevron.expanded {
+  transform: rotate(90deg);
+}
+
+.frontmatter-label {
+  font-weight: 500;
+}
+
+.frontmatter-fields {
+  padding: 2px 12px 6px 30px;
+}
+
+.frontmatter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.frontmatter-key {
+  flex-shrink: 0;
+  width: 110px;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.frontmatter-value-area {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Array field chips */
+.frontmatter-array {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+}
+
+.frontmatter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--text-xs);
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background-color: var(--muted);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.frontmatter-chip-text {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.editor-toolbar .separator {
+  width: 1px;
+  height: 1.5rem;
+  background-color: var(--border);
+  margin: 0 0.25rem;
+  align-self: center;
+}
+
+/* Keep knowledge text width readable while margins collapse on narrow panes. */
+.tiptap-editor .ProseMirror {
+  width: 100%;
+  max-width: min(56rem, calc(100% - clamp(0.5rem, 2.5vw, 2rem)));
+  margin-left: auto;
+  margin-right: auto;
+  box-sizing: border-box;
+  padding-left: clamp(0.5rem, 1.5vw, 1rem);
+  padding-right: clamp(0.5rem, 1.5vw, 1rem);
+}
+.wiki-link-anchor {
+  position: absolute;
+  height: 0;
+  width: 0;
+  pointer-events: none;
+}
+
+/* Wiki Links */
+.tiptap-editor .ProseMirror .wiki-link,
+.tiptap-editor .ProseMirror a[data-type="wiki-link"] {
+  color: var(--primary);
+  background-color: color-mix(in srgb, var(--primary) 10%, transparent);
+  padding: 0.1em 0.3em;
+  border-radius: 0.25em;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.tiptap-editor .ProseMirror .wiki-link:hover,
+.tiptap-editor .ProseMirror a[data-type="wiki-link"]:hover {
+  background-color: color-mix(in srgb, var(--primary) 20%, transparent);
+}
+
+/* Selection highlight for when editor loses focus (e.g., link popover open) */
+.tiptap-editor .ProseMirror .selection-highlight {
+  background-color: color-mix(in srgb, var(--primary) 25%, transparent);
+  border-radius: var(--radius-2xs);
+}
+
+/* Images */
+.tiptap-editor .ProseMirror img,
+.tiptap-editor .ProseMirror .editor-image {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.5em;
+  margin: 0.75em 0;
+  display: block;
+}
+
+/* Image upload placeholder */
+.tiptap-editor .ProseMirror .image-upload-placeholder {
+  margin: 0.75em 0;
+}
+
+.tiptap-editor .ProseMirror .image-upload-placeholder > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 2rem;
+  border: 2px dashed var(--border);
+  border-radius: var(--radius-md);
+  background-color: color-mix(in srgb, var(--muted) 30%, transparent);
+}
+
+/* Task block */
+.tiptap-editor .ProseMirror .task-block-wrapper {
+  margin: 8px 0;
+}
+
+.tiptap-editor .ProseMirror .task-block-card {
+  position: relative;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background-color: color-mix(in srgb, var(--muted) 40%, transparent);
+  cursor: default;
+  transition: background-color 0.15s ease;
+}
+
+.tiptap-editor .ProseMirror .task-block-card:hover {
+  background-color: color-mix(in srgb, var(--muted) 70%, transparent);
+}
+
+.tiptap-editor .ProseMirror .task-block-wrapper.ProseMirror-selectednode .task-block-card {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.tiptap-editor .ProseMirror .task-block-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tiptap-editor .ProseMirror .task-block-prefix {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.tiptap-editor .ProseMirror .task-block-instruction {
+  font-size: var(--text-base);
+  line-height: 1.4;
+  color: var(--foreground);
+}
+
+.tiptap-editor .ProseMirror .task-block-schedule {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+
+.tiptap-editor .ProseMirror .task-block-last-run {
+  color: var(--muted-foreground);
+}
+/* =============================================================
+   (Track inline chip and target-marker styles removed — tracks now
+   live entirely in the note's frontmatter and are managed via the
+   right-side track sidebar.)
+   ============================================================= */
+
+/* Shared block styles (image, embed, chart, table) */
+.tiptap-editor .ProseMirror .image-block-wrapper,
+.tiptap-editor .ProseMirror .embed-block-wrapper,
+.tiptap-editor .ProseMirror .iframe-block-wrapper,
+.tiptap-editor .ProseMirror .chart-block-wrapper,
+.tiptap-editor .ProseMirror .table-block-wrapper,
+.tiptap-editor .ProseMirror .calendar-block-wrapper,
+.tiptap-editor .ProseMirror .email-block-wrapper,
+.tiptap-editor .ProseMirror .transcript-block-wrapper,
+.tiptap-editor .ProseMirror .mermaid-block-wrapper {
+  margin: 8px 0;
+}
+
+/* Consecutive email blocks — zero gap, shared outer border */
+
+/* Kill margins between adjacent email wrappers */
+.tiptap-editor .ProseMirror .email-block-wrapper:has(+ .email-block-wrapper) {
+  margin-bottom: 0;
+}
+.tiptap-editor .ProseMirror .email-block-wrapper + .email-block-wrapper {
+  margin-top: 0;
+}
+
+/* Strip card border/radius from every card inside a sequence */
+.tiptap-editor .ProseMirror .email-block-wrapper:has(+ .email-block-wrapper) .email-block-card,
+.tiptap-editor .ProseMirror .email-block-wrapper + .email-block-wrapper .email-block-card {
+  border-radius: 0;
+  border: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+/* First in group: restore top border + top radius */
+.tiptap-editor .ProseMirror .email-block-wrapper:not(.email-block-wrapper + .email-block-wrapper):has(+ .email-block-wrapper) .email-block-card {
+  border-top: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  border-top-left-radius: var(--radius-md);
+  border-top-right-radius: var(--radius-md);
+}
+
+/* Last in group: restore bottom border + bottom radius, remove hairline */
+.tiptap-editor .ProseMirror .email-block-wrapper + .email-block-wrapper:not(:has(+ .email-block-wrapper)) .email-block-card {
+  border-bottom: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  border-bottom-left-radius: var(--radius-md);
+  border-bottom-right-radius: var(--radius-md);
+}
+
+/* Middle cards: just left + right borders */
+.tiptap-editor .ProseMirror .email-block-wrapper + .email-block-wrapper:has(+ .email-block-wrapper) .email-block-card {
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+}
+
+.tiptap-editor .ProseMirror .image-block-card,
+.tiptap-editor .ProseMirror .embed-block-card,
+.tiptap-editor .ProseMirror .iframe-block-card,
+.tiptap-editor .ProseMirror .chart-block-card,
+.tiptap-editor .ProseMirror .table-block-card,
+.tiptap-editor .ProseMirror .calendar-block-card,
+.tiptap-editor .ProseMirror .email-block-card,
+.tiptap-editor .ProseMirror .transcript-block-card,
+.tiptap-editor .ProseMirror .mermaid-block-card {
+  position: relative;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background-color: color-mix(in srgb, var(--muted) 40%, transparent);
+  cursor: default;
+  transition: background-color 0.15s ease;
+}
+
+.tiptap-editor .ProseMirror .image-block-card:hover,
+.tiptap-editor .ProseMirror .embed-block-card:hover,
+.tiptap-editor .ProseMirror .iframe-block-card:hover,
+.tiptap-editor .ProseMirror .chart-block-card:hover,
+.tiptap-editor .ProseMirror .table-block-card:hover,
+.tiptap-editor .ProseMirror .calendar-block-card:hover,
+.tiptap-editor .ProseMirror .email-block-card:hover,
+.tiptap-editor .ProseMirror .transcript-block-card:hover,
+.tiptap-editor .ProseMirror .mermaid-block-card:hover {
+  background-color: color-mix(in srgb, var(--muted) 70%, transparent);
+}
+
+.tiptap-editor .ProseMirror .image-block-wrapper.ProseMirror-selectednode .image-block-card,
+.tiptap-editor .ProseMirror .embed-block-wrapper.ProseMirror-selectednode .embed-block-card,
+.tiptap-editor .ProseMirror .iframe-block-wrapper.ProseMirror-selectednode .iframe-block-card,
+.tiptap-editor .ProseMirror .chart-block-wrapper.ProseMirror-selectednode .chart-block-card,
+.tiptap-editor .ProseMirror .table-block-wrapper.ProseMirror-selectednode .table-block-card,
+.tiptap-editor .ProseMirror .calendar-block-wrapper.ProseMirror-selectednode .calendar-block-card,
+.tiptap-editor .ProseMirror .email-block-wrapper.ProseMirror-selectednode .email-block-card,
+.tiptap-editor .ProseMirror .mermaid-block-wrapper.ProseMirror-selectednode .mermaid-block-card {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* A block's delete button is a kit IconButton (destructive-ghost, sm) that
+   takes its look from the kit; this only places it in the card's corner and
+   shows it while the card is hovered (2026-12-08, kit buttons). */
+.tiptap-editor .ProseMirror .embed-block-delete,
+.tiptap-editor .ProseMirror .iframe-block-delete,
+.tiptap-editor .ProseMirror .table-block-delete,
+.tiptap-editor .ProseMirror .calendar-block-delete,
+.tiptap-editor .ProseMirror .email-block-delete,
+.tiptap-editor .ProseMirror .mermaid-block-delete {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.tiptap-editor .ProseMirror .embed-block-card:hover .embed-block-delete,
+.tiptap-editor .ProseMirror .iframe-block-card:hover .iframe-block-delete,
+.tiptap-editor .ProseMirror .table-block-card:hover .table-block-delete,
+.tiptap-editor .ProseMirror .calendar-block-card:hover .calendar-block-delete,
+.tiptap-editor .ProseMirror .email-block-card:hover .email-block-delete,
+.tiptap-editor .ProseMirror .mermaid-block-card:hover .mermaid-block-delete {
+  opacity: 1;
+}
+
+/* Mermaid block */
+.tiptap-editor .ProseMirror .mermaid-block-card svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.tiptap-editor .ProseMirror .mermaid-block-empty {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+
+/* Image block */
+.tiptap-editor .ProseMirror .image-block-img {
+  max-width: 100%;
+  border-radius: var(--radius-xs);
+}
+
+.tiptap-editor .ProseMirror .image-block-caption {
+  margin-top: 6px;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.tiptap-editor .ProseMirror .image-block-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+/* Embed block */
+.tiptap-editor .ProseMirror .embed-block-iframe-container {
+  position: relative;
+  width: 100%;
+  padding-bottom: 56.25%; /* 16:9 aspect ratio */
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+}
+
+.tiptap-editor .ProseMirror .embed-block-iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  border: none;
+}
+
+.tiptap-editor .ProseMirror .embed-block-tweet-shell {
+  display: flex;
+  justify-content: center;
+}
+
+.tiptap-editor .ProseMirror .embed-block-tweet-shell .react-tweet-theme {
+  margin: 0;
+  max-width: 100%;
+}
+
+.tiptap-editor .ProseMirror .embed-block-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  font-size: var(--text-sm);
+  color: var(--primary);
+  text-decoration: none;
+  word-break: break-all;
+}
+
+.tiptap-editor .ProseMirror .embed-block-caption {
+  margin-top: 6px;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.tiptap-editor .ProseMirror .embed-block-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+/* Iframe block */
+.tiptap-editor .ProseMirror .iframe-block-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tiptap-editor .ProseMirror .iframe-block-title {
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--foreground);
+  padding-right: 28px;
+}
+
+.tiptap-editor .ProseMirror .iframe-block-frame-shell {
+  position: relative;
+  width: 100%;
+  min-height: 240px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+  border-radius: var(--radius-xl);
+  overflow: hidden;
+  transition: height 0.18s ease;
+  background:
+    radial-gradient(circle at top left, color-mix(in srgb, var(--primary) 14%, transparent), transparent 45%),
+    linear-gradient(180deg, color-mix(in srgb, var(--muted) 65%, transparent), color-mix(in srgb, var(--background) 95%, transparent));
+}
+
+.tiptap-editor .ProseMirror .iframe-block-loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background:
+    radial-gradient(circle at top left, color-mix(in srgb, var(--primary) 10%, transparent), transparent 42%),
+    linear-gradient(180deg, color-mix(in srgb, var(--muted) 88%, transparent), color-mix(in srgb, var(--background) 98%, transparent));
+  color: var(--muted-foreground);
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.18s ease;
+}
+
+.tiptap-editor .ProseMirror .iframe-block-loading-bar {
+  width: min(220px, 46%);
+  height: 7px;
+  border-radius: var(--radius-full);
+  background:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--primary) 60%, transparent) 50%, transparent 100%),
+    var(--selected);
+  background-size: 180px 100%, auto;
+  background-repeat: no-repeat;
+  animation: iframe-block-loading-sweep 1.05s linear infinite;
+}
+
+.tiptap-editor .ProseMirror .iframe-block-loading-copy {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.tiptap-editor .ProseMirror .iframe-block-frame-shell-ready .iframe-block-loading-overlay {
+  opacity: 0;
+}
+
+.tiptap-editor .ProseMirror .iframe-block-frame {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: var(--content-paper);
+  opacity: 1;
+  transition: opacity 0.18s ease;
+}
+
+.tiptap-editor .ProseMirror .iframe-block-frame-shell-loading .iframe-block-frame {
+  opacity: 0;
+}
+
+.tiptap-editor .ProseMirror .iframe-block-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+@keyframes iframe-block-loading-sweep {
+  from {
+    background-position: -180px 0, 0 0;
+  }
+  to {
+    background-position: calc(100% + 180px) 0, 0 0;
+  }
+}
+
+/* Chart block */
+.tiptap-editor .ProseMirror .chart-block-title {
+  font-size: var(--text-base);
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--foreground);
+}
+
+.tiptap-editor .ProseMirror .chart-block-loading,
+.tiptap-editor .ProseMirror .chart-block-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 120px;
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+
+.tiptap-editor .ProseMirror .chart-block-error-msg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 120px;
+  font-size: var(--text-sm);
+  color: var(--destructive);
+}
+
+.tiptap-editor .ProseMirror .chart-block-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+/* Table block */
+.tiptap-editor .ProseMirror .table-block-title {
+  font-size: var(--text-base);
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: var(--foreground);
+}
+
+.tiptap-editor .ProseMirror .table-block-scroll {
+  overflow-x: auto;
+}
+
+.tiptap-editor .ProseMirror .table-block-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.tiptap-editor .ProseMirror .table-block-table th {
+  text-align: left;
+  padding: 6px 10px;
+  border-bottom: 2px solid var(--border);
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+.tiptap-editor .ProseMirror .table-block-table td {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--ink-secondary);
+}
+
+.tiptap-editor .ProseMirror .table-block-table tr:last-child td {
+  border-bottom: none;
+}
+
+.tiptap-editor .ProseMirror .table-block-empty {
+  text-align: center;
+  color: var(--muted-foreground);
+  padding: 16px 10px !important;
+}
+
+.tiptap-editor .ProseMirror .table-block-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+/* Calendar block – Google Calendar style */
+.tiptap-editor .ProseMirror .calendar-block-title {
+  font-size: var(--text-base);
+  font-weight: 500;
+  margin-bottom: 4px;
+  color: var(--ink-secondary);
+  letter-spacing: 0.01em;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-loading,
+.tiptap-editor .ProseMirror .calendar-block-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 60px;
+  font-size: var(--text-base);
+  color: var(--muted-foreground);
+}
+
+.tiptap-editor .ProseMirror .calendar-block-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+.tiptap-editor .ProseMirror .calendar-block-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-date-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-separator {
+  border: none;
+  border-top: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+  margin: 0;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-date-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-date-left {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 56px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-weekday {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--muted-foreground);
+  line-height: 1;
+  letter-spacing: 0.05em;
+  margin-bottom: 2px;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-day {
+  font-size: var(--text-3xl);
+  font-weight: 400;
+  line-height: 1;
+  color: var(--ink-secondary);
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-day-today {
+  background-color: var(--link);
+  color: var(--on-color) !important;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-events {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-event {
+  display: flex;
+  align-items: stretch;
+  padding: 8px 12px;
+  border-radius: var(--radius-xs);
+  transition: filter 0.12s ease;
+  min-height: 0;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-event-clickable {
+  cursor: pointer;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-event-clickable:hover {
+  filter: brightness(0.9);
+}
+
+.tiptap-editor .ProseMirror .calendar-block-event-content {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-event-title {
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--on-color);
+  line-height: 1.3;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-event-time {
+  font-size: var(--text-sm);
+  color: color-mix(in srgb, var(--on-color) 85%, transparent);
+  line-height: 1.3;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-split-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  margin-top: 6px;
+  border-radius: var(--radius-xs);
+  overflow: visible;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-split-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px 4px 10px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--on-color);
+  background: color-mix(in srgb, var(--on-color) 20%, transparent);
+  border: none;
+  border-right: none;
+  border-radius: var(--radius-xs) 0 0 var(--radius-xs);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-split-main:hover {
+  background: color-mix(in srgb, var(--on-color) 30%, transparent);
+}
+
+.tiptap-editor .ProseMirror .calendar-block-split-chevron-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-split-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 6px;
+  color: var(--on-color);
+  background: color-mix(in srgb, var(--on-color) 20%, transparent);
+  border: none;
+  border-left: 1px solid color-mix(in srgb, var(--on-color) 25%, transparent);
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-split-chevron:hover {
+  background: color-mix(in srgb, var(--on-color) 30%, transparent);
+}
+
+.tiptap-editor .ProseMirror .calendar-block-split-chevron-open {
+  border-radius: 0 var(--radius-xs) 0 0;
+  border-bottom-color: transparent;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-split-dropdown {
+  position: absolute;
+  top: calc(100% - 1px);
+  right: 0;
+  z-index: 50;
+  background: var(--link);
+  border: none;
+  border-top: 1px solid color-mix(in srgb, var(--on-color) 15%, transparent);
+  border-radius: 0 0 var(--radius-xs) var(--radius-xs);
+  box-shadow: var(--shadow-lg);
+}
+
+.tiptap-editor .ProseMirror .calendar-block-split-option {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  padding: 5px 10px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--on-color);
+  background: none;
+  border: none;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.tiptap-editor .ProseMirror .calendar-block-split-option:hover {
+  background: color-mix(in srgb, var(--on-color) 15%, transparent);
+}
+
+/* Email block – Gmail's layout in the editor's own font: the card is the
+   app's summary of an email, not the email, so it drops Google Sans and the
+   Roboto webfont it loaded (2026-12-07, consistent-ui theme). */
+
+/* Gmail-style two-column row */
+.tiptap-editor .ProseMirror .email-gmail-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  padding: 2px 0;
+  border-radius: var(--radius-xs);
+  transition: background 0.1s ease;
+  user-select: none;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-row:hover {
+  background: var(--accent);
+}
+
+.tiptap-editor .ProseMirror .email-gmail-row.email-gmail-row-expanded {
+  padding-bottom: 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+  margin-bottom: 2px;
+}
+
+/* Sender avatar circle */
+.tiptap-editor .ProseMirror .email-gmail-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--on-color);
+  flex-shrink: 0;
+  letter-spacing: 0;
+}
+
+/* Content column */
+.tiptap-editor .ProseMirror .email-gmail-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-top-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-sender {
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-date {
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-bottom-row {
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.4;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-subject {
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-snippet {
+  color: var(--muted-foreground);
+}
+
+/* Chevron */
+.tiptap-editor .ProseMirror .email-gmail-chevron {
+  flex-shrink: 0;
+  color: var(--ink-faint);
+  transition: transform 0.15s ease;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-chevron.email-gmail-chevron-open {
+  transform: rotate(180deg);
+}
+
+/* Expanded area */
+.tiptap-editor .ProseMirror .email-gmail-expanded {
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-exp-subject {
+  font-size: var(--text-lg);
+  font-weight: 400;
+  color: var(--foreground);
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+}
+
+/* Metadata strip (avatar + from/to/date + open button) */
+.tiptap-editor .ProseMirror .email-gmail-exp-meta {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-exp-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-lg);
+  font-weight: 500;
+  color: var(--on-color);
+  flex-shrink: 0;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-exp-meta-right {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-exp-sender {
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.tiptap-editor .ProseMirror .email-gmail-exp-to-date {
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-exp-fulldate {
+  color: var(--muted-foreground);
+}
+
+/* Email body */
+.tiptap-editor .ProseMirror .email-gmail-exp-body {
+  font-size: var(--text-base);
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  line-height: 1.6;
+  padding-left: 50px;
+}
+
+/* Earlier conversation */
+.tiptap-editor .ProseMirror .email-gmail-exp-history {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 50px;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-exp-history-label {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted-foreground);
+}
+
+.tiptap-editor .ProseMirror .email-gmail-exp-history-body {
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  padding-left: 12px;
+  border-left: 3px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+
+/* Compose / draft box */
+.tiptap-editor .ProseMirror .email-gmail-compose {
+  margin-top: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--background);
+  overflow: hidden;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-compose-to {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tiptap-editor .ProseMirror .email-gmail-compose-to-label {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+.tiptap-editor .ProseMirror .email-gmail-compose-to-addr {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
+/* The reply body is a bare kit Textarea (kit/field.tsx, 2026-12-08): the
+   compose box is its frame, so only its place in that frame is set here. */
+.tiptap-editor .ProseMirror .email-gmail-compose-body {
+  width: calc(100% - 24px);
+  margin: 10px 12px;
+  resize: none;
+  overflow: hidden;
+}
+
+.tiptap-editor .ProseMirror .email-gmail-compose-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+
+/* Action buttons */
+
+.tiptap-editor .ProseMirror .email-block-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--text-base);
+}
+
+/* Reply / Forward pill buttons (in expanded view) */
+.tiptap-editor .ProseMirror .email-gmail-reply-row {
+  display: flex;
+  gap: 8px;
+  padding-left: 50px;
+}
+
+/* ---- Emails inbox block (language-emails) ---- */
+
+/* No font-family override — inherit the editor's app font (--font-ui) so the
+   inbox block matches the rest of the Rowboat UI. */
+
+.tiptap-editor .ProseMirror .email-inbox-title {
+  font-size: var(--text-base);
+  font-weight: 500;
+  margin-bottom: 4px;
+  color: var(--ink-secondary);
+  letter-spacing: 0.01em;
+}
+
+.tiptap-editor .ProseMirror .email-inbox-list {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Each email row — hairline separator only, no card */
+.tiptap-editor .ProseMirror .email-inbox-row {
+  border-bottom: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.tiptap-editor .ProseMirror .email-inbox-row:last-child {
+  border-bottom: none;
+}
+
+.tiptap-editor .ProseMirror .email-inbox-row-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 4px 7px 0;
+  cursor: pointer;
+  transition: background 0.1s ease;
+  user-select: none;
+  border-radius: var(--radius-xs);
+}
+
+.tiptap-editor .ProseMirror .email-inbox-row-header:hover {
+  background: var(--accent);
+}
+
+.tiptap-editor .ProseMirror .email-inbox-row.email-inbox-row-expanded .email-inbox-row-header {
+  background: var(--fill-soft);
+}
+
+/* Avatar */
+.tiptap-editor .ProseMirror .email-inbox-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--on-color);
+  flex-shrink: 0;
+}
+
+/* Content column — two-line layout */
+.tiptap-editor .ProseMirror .email-inbox-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tiptap-editor .ProseMirror .email-inbox-top-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tiptap-editor .ProseMirror .email-inbox-sender {
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tiptap-editor .ProseMirror .email-inbox-date {
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tiptap-editor .ProseMirror .email-inbox-bottom-row {
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tiptap-editor .ProseMirror .email-inbox-subject {
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.tiptap-editor .ProseMirror .email-inbox-snippet {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+/* Expand chevron */
+.tiptap-editor .ProseMirror .email-inbox-chevron {
+  flex-shrink: 0;
+  color: var(--ink-faint);
+  transition: transform 0.15s ease;
+}
+
+.tiptap-editor .ProseMirror .email-inbox-chevron.email-inbox-chevron-open {
+  transform: rotate(180deg);
+}
+
+/* Expanded content padding */
+.tiptap-editor .ProseMirror .email-inbox-expanded-wrap {
+  padding: 8px 0 12px 0;
+  border-top: 1px solid color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+
+/* Transcript block */
+.tiptap-editor .ProseMirror .transcript-block-chevron {
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+
+.tiptap-editor .ProseMirror .transcript-block-chevron-open {
+  transform: rotate(180deg);
+}
+
+.tiptap-editor .ProseMirror .transcript-block-content {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tiptap-editor .ProseMirror .transcript-entry {
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.tiptap-editor .ProseMirror .transcript-speaker {
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.tiptap-editor .ProseMirror .transcript-text {
+  color: var(--ink-secondary);
+}
+
+.tiptap-editor .ProseMirror .transcript-raw {
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tiptap-editor .ProseMirror .transcript-block-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+
+/* Meeting event banner */
+.meeting-event-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 20px 0;
+}
+
+.meeting-event-chevron {
+  transition: transform 0.15s ease;
+}
+
+.meeting-event-chevron-open {
+  transform: rotate(180deg);
+}
+
+.meeting-event-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 20px;
+  z-index: 50;
+  min-width: 260px;
+  padding: 10px 12px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.meeting-event-dropdown-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.meeting-event-dropdown-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-2xs);
+  background: var(--link);
+  flex-shrink: 0;
+  margin-top: 5px;
+}
+
+.meeting-event-dropdown-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.meeting-event-dropdown-title {
+  font-size: var(--text-base);
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.meeting-event-dropdown-time {
+  font-size: var(--text-sm);
+  color: var(--muted-foreground);
+}
+
+/* Read-only renderer used by surfaces that need rich blocks without editor chrome. */
+.rich-markdown-viewer {
+  display: block;
+  overflow: visible;
+  min-height: auto;
+}
+
+.rich-markdown-viewer .ProseMirror {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rich-markdown-viewer .ProseMirror:focus {
+  outline: none;
+}
+
+.rich-markdown-viewer .ProseMirror .embed-block-delete,
+.rich-markdown-viewer .ProseMirror .iframe-block-delete,
+.rich-markdown-viewer .ProseMirror .table-block-delete,
+.rich-markdown-viewer .ProseMirror .calendar-block-delete,
+.rich-markdown-viewer .ProseMirror .email-block-delete,
+.rich-markdown-viewer .ProseMirror .mermaid-block-delete {
+  display: none;
+}
+} /* @layer components */
+
+@layer overrides {
+/* Over ProseMirror's own base CSS (a selected node's blue #8cf outline), which the
+   docx viewer loads unlayered and so would outrank the components layer. */
+.tiptap-editor .ProseMirror img.ProseMirror-selectednode {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+}

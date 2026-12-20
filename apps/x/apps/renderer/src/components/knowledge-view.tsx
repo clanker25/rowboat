@@ -1,0 +1,753 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { FileListContextMenu } from '@/components/file-list-context-menu'
+import {
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  FilePlus,
+  FileText,
+  FolderOpen,
+  FolderPlus,
+  Network,
+  Pencil,
+  SearchIcon,
+  Table2,
+  Trash2,
+} from 'lucide-react'
+
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@/components/kit/context-menu'
+import { Input } from '@/components/kit/input'
+import { Button, TextButton } from '@/components/kit/button'
+import { Segmented } from '@/components/kit/segmented'
+import { EmptyState, Page } from '@/components/kit/page'
+import { List, ListRow, ListRowTarget } from '@/components/kit/list'
+import { VoiceNoteButton } from '@/components/voice-note-button'
+import { getViewerType } from '@/lib/file-types'
+import { formatRelativeTime } from '@/lib/relative-time'
+import { toast } from '@/components/kit/toast'
+import { GoogleDriveIcon } from "@/components/onboarding/provider-icons"
+import { Reveal } from '@/components/kit/reveal'
+
+interface TreeNode {
+  path: string
+  name: string
+  kind: 'file' | 'dir'
+  children?: TreeNode[]
+  stat?: { size: number; mtimeMs: number }
+}
+
+export type KnowledgeViewActions = {
+  createNote: (parentPath?: string) => void
+  addGoogleDoc: (parentPath?: string) => void
+  createFolder: (parentPath?: string) => Promise<string>
+  rename: (path: string, newName: string, isDir: boolean) => Promise<void>
+  remove: (path: string) => Promise<void>
+  copyPath: (path: string) => void
+  revealInFileManager: (path: string, isDir: boolean) => void
+  onOpenInNewTab?: (path: string) => void
+}
+
+export type KnowledgeViewMode = 'graph' | 'basis' | 'files'
+
+type KnowledgeViewProps = {
+  tree: TreeNode[]
+  actions: KnowledgeViewActions
+  mode: KnowledgeViewMode
+  onModeChange: (mode: KnowledgeViewMode) => void
+  graphContent: ReactNode
+  basisContent: ReactNode
+  // Folder currently being browsed (null = root overview). Controlled by the
+  // app so drill-down participates in the global back/forward history.
+  folderPath: string | null
+  onNavigateFolder: (path: string | null) => void
+  onOpenNote: (path: string) => void
+  onOpenSearch: () => void
+  onVoiceNoteCreated?: (path: string) => void
+}
+
+// Folders that have their own dedicated destinations elsewhere in the app.
+const HIDDEN_PATHS = new Set(['knowledge/Meetings', 'knowledge/Workspace'])
+
+function isMarkdown(node: TreeNode): boolean {
+  return node.kind === 'file' && node.name.toLowerCase().endsWith('.md')
+}
+
+// All markdown notes within a node (recurses into subfolders).
+function collectNotes(node: TreeNode): TreeNode[] {
+  if (node.kind === 'file') return isMarkdown(node) ? [node] : []
+  const out: TreeNode[] = []
+  for (const child of node.children ?? []) out.push(...collectNotes(child))
+  return out
+}
+
+function recentNotes(node: TreeNode, limit: number): TreeNode[] {
+  return collectNotes(node)
+    .sort((a, b) => (b.stat?.mtimeMs ?? 0) - (a.stat?.mtimeMs ?? 0))
+    .slice(0, limit)
+}
+
+function latestMtime(node: TreeNode): number {
+  let max = node.stat?.mtimeMs ?? 0
+  for (const child of node.children ?? []) max = Math.max(max, latestMtime(child))
+  return max
+}
+
+function sortNodes(nodes: TreeNode[]): TreeNode[] {
+  return [...nodes].sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1
+    return a.name.localeCompare(b.name)
+  })
+}
+
+function findNode(nodes: TreeNode[], path: string): TreeNode | null {
+  for (const node of nodes) {
+    if (node.path === path) return node
+    if (node.children) {
+      const found = findNode(node.children, path)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+function formatModified(mtimeMs?: number): string {
+  if (!mtimeMs) return ''
+  const rel = formatRelativeTime(new Date(mtimeMs).toISOString())
+  if (!rel || rel === 'just now') return rel
+  return `${rel} ago`
+}
+
+function getFileManagerName(): string {
+  if (typeof navigator === 'undefined') return 'File Manager'
+  const platform = navigator.platform.toLowerCase()
+  if (platform.includes('mac')) return 'Finder'
+  if (platform.includes('win')) return 'Explorer'
+  return 'File Manager'
+}
+
+function displayName(node: TreeNode): string {
+  if (isMarkdown(node)) return node.name.slice(0, -3)
+  return node.name
+}
+
+export function KnowledgeView({
+  tree,
+  actions,
+  mode,
+  onModeChange,
+  graphContent,
+  basisContent,
+  folderPath,
+  onNavigateFolder,
+  onOpenNote,
+  onOpenSearch,
+  onVoiceNoteCreated,
+}: KnowledgeViewProps) {
+  const [renameTarget, setRenameTarget] = useState<string | null>(null)
+
+  const topLevel = useMemo(
+    () => tree.filter((n) => !HIDDEN_PATHS.has(n.path)),
+    [tree],
+  )
+
+  const folders = useMemo(
+    () => sortNodes(topLevel.filter((n) => n.kind === 'dir')),
+    [topLevel],
+  )
+  const looseNotes = useMemo(
+    () => sortNodes(topLevel.filter((n) => isMarkdown(n))),
+    [topLevel],
+  )
+
+  const totalNotes = useMemo(
+    () => topLevel.reduce((sum, n) => sum + collectNotes(n).length, 0),
+    [topLevel],
+  )
+
+  const openFolder = useCallback((path: string) => onNavigateFolder(path), [onNavigateFolder])
+
+  // When the open folder no longer exists (deleted/renamed externally), fall
+  // back to the root overview rather than holding a dangling drill-down.
+  const currentFolder = folderPath ? findNode(tree, folderPath) : null
+
+  // The page every page is (2026-12-10, "pages look the same"): the graph edge
+  // to edge, the base filling the column, the files scrolling in it.
+  const page = (
+    <Page
+      title="Brain"
+      description={
+        <>
+          {totalNotes} {totalNotes === 1 ? 'note' : 'notes'} across {folders.length}{' '}
+          {folders.length === 1 ? 'folder' : 'folders'}
+        </>
+      }
+      actions={
+        <>
+          <Segmented
+            label="View"
+            value={mode}
+            onChange={onModeChange}
+            options={[
+              { value: 'graph', label: 'Graph', icon: Network },
+              { value: 'basis', label: 'Base', icon: Table2 },
+              { value: 'files', label: 'Files', icon: FileText },
+            ]}
+          />
+          <VoiceNoteButton onNoteCreated={onVoiceNoteCreated} />
+        </>
+      }
+      body={mode === 'graph' ? 'bleed' : mode === 'basis' ? 'fill' : 'scroll'}
+    >
+      {mode === 'graph' ? (
+        <div className="flex-1 min-h-0 overflow-hidden">
+          {graphContent}
+        </div>
+      ) : mode === 'basis' ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {basisContent}
+        </div>
+      ) : (
+        <>
+          {currentFolder ? (
+            <FolderDetail
+              folder={currentFolder}
+              actions={actions}
+              renameTarget={renameTarget}
+              onRequestRename={setRenameTarget}
+              onClearRename={() => setRenameTarget(null)}
+              onNavigate={onNavigateFolder}
+              onOpenFolder={openFolder}
+              onOpenNote={onOpenNote}
+            />
+          ) : (
+            <>
+              <SectionHeader label={`Folders · ${folders.length}`} />
+              {folders.length === 0 ? (
+                <EmptyState title="No folders yet" />
+              ) : (
+                <List aria-label="Folders">
+                  {folders.map((node) => (
+                    <FolderCard
+                      key={node.path}
+                      node={node}
+                      actions={actions}
+                      renameTarget={renameTarget}
+                      onRequestRename={setRenameTarget}
+                      onClearRename={() => setRenameTarget(null)}
+                      onOpenFolder={openFolder}
+                      onOpenNote={onOpenNote}
+                    />
+                  ))}
+                </List>
+              )}
+
+              {looseNotes.length > 0 && (
+                <div className="mt-8">
+                  <SectionHeader label={`Loose notes · ${looseNotes.length}`} />
+                  <List aria-label="Loose notes">
+                    {looseNotes.map((node) => (
+                      <ItemRow
+                        key={node.path}
+                        node={node}
+                        actions={actions}
+                        renameTarget={renameTarget}
+                        onRequestRename={setRenameTarget}
+                        onClearRename={() => setRenameTarget(null)}
+                        onOpenFolder={openFolder}
+                        onOpenNote={onOpenNote}
+                      />
+                    ))}
+                  </List>
+                </div>
+              )}
+            </>
+          )}
+
+          <QuickActions
+            actions={actions}
+            currentFolder={currentFolder}
+            onOpenSearch={onOpenSearch}
+            onFolderCreated={setRenameTarget}
+          />
+        </>
+      )}
+    </Page>
+  )
+  if (mode !== 'files') return page
+  // A right-click anywhere on the page offers what the quick actions do.
+  return (
+    <FileListContextMenu actions={[
+      { label: 'New note', onSelect: () => actions.createNote(currentFolder?.path) },
+      { label: 'New folder', onSelect: () => { void actions.createFolder(currentFolder?.path).then(setRenameTarget).catch(() => {}) } },
+      { label: 'Add Google Doc', onSelect: () => actions.addGoogleDoc(currentFolder?.path) },
+    ]}>
+      {page}
+    </FileListContextMenu>
+  )
+}
+
+function QuickActions({
+  actions,
+  currentFolder,
+  onOpenSearch,
+  onFolderCreated,
+}: {
+  actions: KnowledgeViewActions
+  currentFolder: TreeNode | null
+  onOpenSearch: () => void
+  onFolderCreated: (path: string) => void
+}) {
+  // Inside a folder these target that folder; at the root they target knowledge/.
+  const parent = currentFolder?.path
+  return (
+    <div className="mt-8">
+      <SectionHeader label="Quick actions" />
+      <div className="flex flex-wrap gap-2">
+        <QuickAction icon={FilePlus} label="New note" onClick={() => actions.createNote(parent)} />
+        <QuickAction icon={GoogleDriveIcon} label="Add Google Doc" onClick={() => actions.addGoogleDoc(parent)} />
+        <QuickAction icon={SearchIcon} label="Search" onClick={onOpenSearch} />
+        <QuickAction
+          icon={FolderPlus}
+          label="New folder"
+          onClick={async () => {
+            try {
+              const path = await actions.createFolder(parent)
+              onFolderCreated(path)
+            } catch { /* ignore */ }
+          }}
+        />
+        <QuickAction
+          icon={FolderOpen}
+          label={`Reveal in ${getFileManagerName()}`}
+          onClick={() => actions.revealInFileManager(parent ?? 'knowledge', true)}
+        />
+      </div>
+    </div>
+  )
+}
+
+function QuickAction({
+  icon: Icon,
+  label,
+  onClick,
+}: {
+  icon: typeof FilePlus | typeof GoogleDriveIcon
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <Button
+      variant="ghost"
+      onClick={onClick}
+    >
+      <Icon />
+      <span>{label}</span>
+    </Button>
+  )
+}
+
+function SectionHeader({ label, aside }: { label: string; aside?: string }) {
+  return (
+    <div className="mb-2.5 flex items-center justify-between">
+      <span className="text-sm text-muted-foreground">
+        {label}
+      </span>
+      {aside && <span className="text-sm text-muted-foreground">{aside}</span>}
+    </div>
+  )
+}
+
+function FolderCard({
+  node,
+  actions,
+  renameTarget,
+  onRequestRename,
+  onClearRename,
+  onOpenFolder,
+  onOpenNote,
+}: {
+  node: TreeNode
+  actions: KnowledgeViewActions
+  renameTarget: string | null
+  onRequestRename: (path: string) => void
+  onClearRename: () => void
+  onOpenFolder: (path: string) => void
+  onOpenNote: (path: string) => void
+}) {
+  const count = useMemo(() => collectNotes(node).length, [node])
+  const peek = useMemo(() => recentNotes(node, 3), [node])
+  const modified = formatModified(latestMtime(node))
+  const renameActive = renameTarget === node.path
+
+  // A kit row (2026-12-10, "pages look the same"): a real button opens the folder,
+  // from anywhere on the row or the keyboard, with the kit's focus ring; the
+  // newest notes it names stay links of their own above it.
+  const card = (
+    <ListRow size="lg">
+      <div className="min-w-0 flex-1">
+        {renameActive ? (
+          <RenameField
+            initial={node.name}
+            isDir
+            path={node.path}
+            actions={actions}
+            onDone={onClearRename}
+          />
+        ) : (
+          <ListRowTarget onClick={() => onOpenFolder(node.path)} className="block w-full truncate font-semibold text-foreground">
+            {node.name}
+          </ListRowTarget>
+        )}
+        <div className="mt-0.5 flex min-w-0 items-baseline gap-1.5 text-sm text-muted-foreground">
+          <span className="shrink-0">
+            {count} {count === 1 ? 'note' : 'notes'}
+          </span>
+          {peek.length > 0 && (
+            <span className="truncate">
+              {peek.map((n) => (
+                <span key={n.path}>
+                  <span aria-hidden="true">{' · '}</span>
+                  <TextButton variant="inherit" className="relative z-10" onClick={() => onOpenNote(n.path)}>
+                    {displayName(n)}
+                  </TextButton>
+                </span>
+              ))}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <span className="text-sm text-muted-foreground tabular-nums whitespace-nowrap">
+          {modified}
+        </span>
+        <Reveal asChild><ChevronRight className="size-4 text-muted-foreground" /></Reveal>
+      </div>
+    </ListRow>
+  )
+
+  return (
+    <RowContextMenu node={node} actions={actions} onRequestRename={onRequestRename}>
+      {card}
+    </RowContextMenu>
+  )
+}
+
+function FolderDetail({
+  folder,
+  actions,
+  renameTarget,
+  onRequestRename,
+  onClearRename,
+  onNavigate,
+  onOpenFolder,
+  onOpenNote,
+}: {
+  folder: TreeNode
+  actions: KnowledgeViewActions
+  renameTarget: string | null
+  onRequestRename: (path: string) => void
+  onClearRename: () => void
+  onNavigate: (path: string | null) => void
+  onOpenFolder: (path: string) => void
+  onOpenNote: (path: string) => void
+}) {
+  const items = useMemo(() => sortNodes(folder.children ?? []), [folder])
+
+  // Breadcrumb segments from "knowledge/A/B" → [{ name: 'A', path }, ...].
+  const crumbs = useMemo(() => {
+    const rel = folder.path.startsWith('knowledge/')
+      ? folder.path.slice('knowledge/'.length)
+      : folder.path
+    const parts = rel.split('/').filter(Boolean)
+    const out: { name: string; path: string }[] = []
+    let acc = 'knowledge'
+    for (const part of parts) {
+      acc = `${acc}/${part}`
+      out.push({ name: part, path: acc })
+    }
+    return out
+  }, [folder.path])
+
+  return (
+    <>
+      <div className="mb-4 flex min-w-0 items-center gap-1.5 text-base">
+        <Button
+          variant="ghost"
+          onClick={() => onNavigate(null)}
+        >
+          Brain
+        </Button>
+        {crumbs.map((c, i) => (
+          <span key={c.path} className="flex min-w-0 items-center gap-1.5">
+            <ChevronRight className="size-3.5 shrink-0 text-ink-faint" />
+            {i === crumbs.length - 1 ? (
+              <span className="truncate font-medium text-foreground">{c.name}</span>
+            ) : (
+              <Button
+                variant="ghost"
+                onClick={() => onNavigate(c.path)}
+                className="min-w-0 shrink"
+              >
+                <span className="truncate">{c.name}</span>
+              </Button>
+            )}
+          </span>
+        ))}
+      </div>
+
+      <SectionHeader label={`${items.length} ${items.length === 1 ? 'item' : 'items'}`} />
+      {items.length === 0 ? (
+        <EmptyState title="This folder is empty" />
+      ) : (
+        <List aria-label={folder.name}>
+          {items.map((node) => (
+            <ItemRow
+              key={node.path}
+              node={node}
+              actions={actions}
+              renameTarget={renameTarget}
+              onRequestRename={onRequestRename}
+              onClearRename={onClearRename}
+              onOpenFolder={onOpenFolder}
+              onOpenNote={onOpenNote}
+            />
+          ))}
+        </List>
+      )}
+    </>
+  )
+}
+
+function ItemRow({
+  node,
+  actions,
+  renameTarget,
+  onRequestRename,
+  onClearRename,
+  onOpenFolder,
+  onOpenNote,
+}: {
+  node: TreeNode
+  actions: KnowledgeViewActions
+  renameTarget: string | null
+  onRequestRename: (path: string) => void
+  onClearRename: () => void
+  onOpenFolder: (path: string) => void
+  onOpenNote: (path: string) => void
+}) {
+  const isDir = node.kind === 'dir'
+  const renameActive = renameTarget === node.path
+  const modified = formatModified(isDir ? latestMtime(node) : node.stat?.mtimeMs)
+  const count = useMemo(() => (isDir ? collectNotes(node).length : 0), [isDir, node])
+
+  const handleOpen = useCallback(() => {
+    if (isDir) onOpenFolder(node.path)
+    else onOpenNote(node.path)
+  }, [isDir, node.path, onOpenFolder, onOpenNote])
+
+  // A kit row (2026-12-10, "pages look the same"): a real button opens it.
+  const row = (
+    <ListRow>
+      <div className="min-w-0 flex-1">
+        {renameActive ? (
+          <RenameField
+            initial={displayName(node)}
+            isDir={isDir}
+            path={node.path}
+            actions={actions}
+            onDone={onClearRename}
+          />
+        ) : (
+          <ListRowTarget onClick={handleOpen} className="block w-full truncate font-semibold text-foreground">
+            {displayName(node)}
+          </ListRowTarget>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-2 text-sm text-muted-foreground">
+        {isDir && (
+          <>
+            <span className="whitespace-nowrap">
+              {count} {count === 1 ? 'note' : 'notes'}
+            </span>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
+        <span className="tabular-nums whitespace-nowrap">
+          {modified}
+        </span>
+        {isDir && (
+          <Reveal asChild><ChevronRight className="size-4 text-muted-foreground" /></Reveal>
+        )}
+      </div>
+    </ListRow>
+  )
+
+  return (
+    <RowContextMenu node={node} actions={actions} onRequestRename={onRequestRename}>
+      {row}
+    </RowContextMenu>
+  )
+}
+
+function RenameField({
+  initial,
+  isDir,
+  path,
+  actions,
+  onDone,
+}: {
+  initial: string
+  isDir: boolean
+  path: string
+  actions: KnowledgeViewActions
+  onDone: () => void
+}) {
+  const [value, setValue] = useState(initial)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const isSubmittingRef = useRef(false)
+
+  useEffect(() => {
+    requestAnimationFrame(() => {
+      inputRef.current?.focus()
+      inputRef.current?.select()
+    })
+  }, [])
+
+  const submit = useCallback(async () => {
+    if (isSubmittingRef.current) return
+    isSubmittingRef.current = true
+    const trimmed = value.trim()
+    if (trimmed && trimmed !== initial) {
+      try {
+        await actions.rename(path, trimmed, isDir)
+        toast.success('Renamed successfully')
+      } catch {
+        toast.error('Failed to rename')
+      }
+    }
+    onDone()
+  }, [actions, initial, isDir, onDone, path, value])
+
+  const cancel = useCallback(() => {
+    isSubmittingRef.current = true
+    onDone()
+  }, [onDone])
+
+  return (
+    <Input
+      variant="inline"
+      size="sm"
+      ref={inputRef}
+      value={value}
+      onChange={(e) => setValue(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          void submit()
+        } else if (e.key === 'Escape') {
+          e.preventDefault()
+          cancel()
+        }
+      }}
+      onBlur={() => {
+        if (!isSubmittingRef.current) void submit()
+      }}
+      className="text-base"
+    />
+  )
+}
+
+function RowContextMenu({
+  node,
+  actions,
+  onRequestRename,
+  children,
+}: {
+  node: TreeNode
+  actions: KnowledgeViewActions
+  onRequestRename: (path: string) => void
+  children: React.ReactNode
+}) {
+  const isDir = node.kind === 'dir'
+
+  const handleDelete = useCallback(async () => {
+    try {
+      await actions.remove(node.path)
+      toast.success('Moved to trash')
+    } catch {
+      toast.error('Failed to delete')
+    }
+  }, [actions, node.path])
+
+  const handleCopyPath = useCallback(() => {
+    actions.copyPath(node.path)
+    toast.success('Path copied')
+  }, [actions, node.path])
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuContent className="w-48" onCloseAutoFocus={(e) => e.preventDefault()}>
+        {isDir && (
+          <>
+            <ContextMenuItem onClick={() => actions.createNote(node.path)}>
+              <FilePlus className="mr-2 size-4" />
+              New Note
+            </ContextMenuItem>
+            <ContextMenuItem onClick={() => actions.addGoogleDoc(node.path)}>
+              <GoogleDriveIcon className="mr-2 size-4" />
+              Add Google Doc
+            </ContextMenuItem>
+            <ContextMenuItem onClick={() => void actions.createFolder(node.path)}>
+              <FolderPlus className="mr-2 size-4" />
+              New Folder
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        )}
+        {!isDir && (actions.onOpenInNewTab || getViewerType(node.path) === 'spreadsheet') && (
+          <>
+            {actions.onOpenInNewTab && (
+              <ContextMenuItem onClick={() => actions.onOpenInNewTab!(node.path)}>
+                <ExternalLink className="mr-2 size-4" />
+                Open in new tab
+              </ContextMenuItem>
+            )}
+            {getViewerType(node.path) === 'spreadsheet' && (
+              <ContextMenuItem onClick={() => { void window.ipc.invoke('shell:openPath', { path: node.path }) }}>
+                <Table2 className="mr-2 size-4" />
+                Open in System App
+              </ContextMenuItem>
+            )}
+            <ContextMenuSeparator />
+          </>
+        )}
+        <ContextMenuItem onClick={handleCopyPath}>
+          <Copy className="mr-2 size-4" />
+          Copy Path
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => actions.revealInFileManager(node.path, isDir)}>
+          <FolderOpen className="mr-2 size-4" />
+          Open in {getFileManagerName()}
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onClick={() => onRequestRename(node.path)}>
+          <Pencil className="mr-2 size-4" />
+          Rename
+        </ContextMenuItem>
+        <ContextMenuItem variant="destructive" onClick={handleDelete}>
+          <Trash2 className="mr-2 size-4" />
+          Delete
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+}

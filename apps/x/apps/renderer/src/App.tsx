@@ -1,0 +1,3939 @@
+import { OpenBrowserContext } from '@/contexts/browser-context';
+import { WorkspaceSessionTabs } from './components/code/workspace-session-tabs'
+import { serverLandingSpaceId } from '@/lib/spaces-navigation'
+import { ServerDialogs } from '@/components/spaces/server-dialogs'
+import { SpacesHistoryMenu } from '@/components/spaces/nav-history'
+import * as React from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useRef } from 'react'
+import { quickAskShortcut, pttKey, type ipc } from '@x/shared';
+import './App.css'
+import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
+import { cn, compactPath, parentPath } from '@/lib/utils';
+import { SPACES_ENABLED } from '@/lib/feature-flags';
+import { useFullScreen } from '@/hooks/use-full-screen';
+import { useSidebarShortcut } from '@/hooks/use-sidebar-shortcut';
+import { type MarkdownEditorHandle } from './components/markdown-editor';
+import { AssistantWorkspace } from './components/assistant/assistant-workspace';
+import { useSessionChat } from '@/hooks/useSessionChat';
+// Value import: the Home to-do surface mounts a standalone composer directly
+// (not tab-bound); chat tabs render theirs through ChatSessionComposer.
+import { ChatInputWithMentions, type CallPreset, type PermissionMode, type StagedAttachment, type ModelSelection } from './components/chat-input-with-mentions';
+import { DEFAULT_BASE_CONFIG } from '@/components/bases-view';
+import { getViewerType } from '@/lib/file-types';
+import { DockSidebar } from '@/components/dock-sidebar';
+import { SidebarContentPanel } from '@/components/sidebar-content';
+import { SuggestedTopicsView } from '@/components/suggested-topics-view';
+import { LiveNotesView } from '@/components/live-notes-view';
+import { BgTasksView } from '@/components/bg-tasks-view';
+import { AppsView } from '@/components/apps/apps-view';
+import { KeepAliveSection } from '@/components/keep-alive-section';
+import { boardPathById } from '@/hooks/use-space-boards';
+import { findSpace, getSpacesOrgs, refreshSpacesOrgs, useSpacesOrgs } from '@/hooks/use-spaces';
+import { EmailView } from '@/components/email-view';
+import { GoogleDocPickerDialog } from '@/components/google-doc-picker-dialog';
+import { NewPresentationDialog } from '@/components/new-presentation-dialog';
+import { TodoView } from '@/components/todo-view';
+import { MeetingsView } from '@/components/meetings-view';
+import { CodeView, type ActiveCodeSession } from '@/components/code/code-view';
+import { CodeWorkspaceDrawer } from '@/components/code/workspace-drawer';
+import type { CodePanel } from '@/components/code/code-panels';
+import { SidebarSectionProvider } from '@/contexts/sidebar-context';
+import {
+  type PromptInputMessage,
+  type FileMention,
+  type Mention,
+} from '@/components/ai-elements/prompt-input';
+import { splitMentions } from '@/lib/mention-payload';
+
+import {
+  SidebarInset,
+  SidebarProvider,
+  useSidebar,
+} from "@/components/kit/sidebar"
+import { TooltipProvider } from "@/components/kit/tooltip"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/kit/dialog"
+import { SettingsDialog, type ConfigTab } from "@/components/settings-dialog"
+import { AboutDialog } from "@/components/about-dialog"
+import { Button, IconButton } from "@/components/kit/button"
+import { Segmented } from '@/components/kit/segmented'
+import { Toaster } from "@/components/kit/toast"
+import { UpdateCard } from "@/components/update-card"
+import { BillingErrorDialog } from "@/components/billing-error-dialog"
+import { CreditCelebration } from "@/components/credit-celebration"
+import { matchBillingError, type BillingErrorMatch } from "@/lib/billing-error"
+import { dispatchCreditExhausted } from "@/lib/credit-status"
+import { extractConferenceLink } from '@/lib/calendar-event'
+import { OnboardingModal } from '@/components/onboarding'
+import { ComposioGoogleMigrationModal } from '@/components/composio-google-migration-modal'
+import { ModelRecommendationUpdateModal } from '@/components/model-recommendation-update-modal'
+import { CommandPalette, type CommandPaletteMention } from '@/components/command-palette'
+import type { PaletteDestination, PaletteScope } from '@/lib/command-palette/destinations'
+import { brainNotes } from '@/lib/command-palette/notes'
+import { BackgroundTaskDetail } from '@/components/background-task-detail'
+import { BrowserPane } from '@/components/browser-pane/BrowserPane'
+import { CaffeinateToggle } from '@/components/caffeinate-toggle'
+import {
+  type ChatMessage,
+  type ChatTabViewState,
+  type ConversationItem,
+  getToolDisplayName,
+  inferRunTitleFromMessage,
+  isChatMessage,
+  isErrorMessage,
+  isToolCall,
+} from '@/lib/chat-conversation'
+import { COMMAND_CENTER_CHAT_SENTINEL } from '@x/shared/src/home-threads.js'
+import { toast } from "@/components/kit/toast"
+import { useVoiceMode } from '@/hooks/useVoiceMode'
+import { CALL_VOICE_HOLDER, acquireVoice, releaseVoice, useVoiceOwner, voiceOwnerId } from '@/lib/voice-ownership'
+import { useVideoMode } from '@/hooks/useVideoMode'
+import { useVoiceTTS } from '@/hooks/useVoiceTTS'
+import { VideoCallView } from '@/components/video-call-view'
+import { PermissionDialog, type PermissionKind } from '@/components/permission-dialog'
+import { ProductTour, type TourNavTarget } from '@/components/product-tour'
+import { useMeetingTranscription } from '@/hooks/useMeetingTranscription'
+import { useAnalyticsIdentity } from '@/hooks/useAnalyticsIdentity'
+import * as analytics from '@/lib/analytics'
+import { playAckCue, playAlertCue, playPopCue } from '@/lib/call-sounds'
+import { useTheme } from '@/contexts/theme-context'
+import { isMac } from '@/lib/shortcuts'
+import { useConfirm } from '@/components/kit/use-confirm'
+import { failed, sayFailed } from '@/lib/say-failed'
+import { useShortcut } from '@/hooks/use-shortcut'
+import { useBackgroundTasks } from '@/app/use-background-tasks'
+import { useGraphData } from '@/app/use-graph-data'
+import { useMeetingRecording } from '@/app/use-meeting-recording'
+import { useStartupPrompts } from '@/app/use-startup-prompts'
+import { useKnowledgeTree } from '@/app/use-knowledge-tree'
+import { useFileEditor } from '@/app/use-file-editor'
+import { useKnowledgeActions } from '@/app/use-knowledge-actions'
+import { useViewState } from '@/app/use-view-state'
+import { useNavigation } from '@/app/use-navigation'
+import { useAssistantNavigation } from '@/app/use-assistant-navigation'
+import { useChatTabs } from '@/app/use-chat-tabs'
+import { useChatPlacement } from '@/app/use-chat-placement'
+import { NO_PENDING_REQUESTS, useChatRunState } from '@/app/use-chat-run-state'
+import { useChatRun } from '@/app/use-chat-run'
+import { useChatControls } from '@/app/use-chat-controls'
+import { useHomeComposer } from '@/app/use-home-composer'
+import { FilePage } from '@/app/pages/file-page'
+import { KnowledgePage } from '@/app/pages/knowledge-page'
+import { ChatHistoryPage } from '@/app/pages/chat-history-page'
+import { BasesPage } from '@/app/pages/bases-page'
+import { GraphPage } from '@/app/pages/graph-page'
+import { SpacesPage } from '@/app/pages/spaces-page'
+import { ViewHeader } from '@/app/view-header'
+import { BASES_DEFAULT_TAB_PATH, getBaseName, isBaseFilePath } from '@/app/files'
+import type { AppMode, Section } from '@/app/view-state'
+
+
+const DEFAULT_CHAT_PANE_WIDTH = 460
+
+// Push-to-talk gesture timing: a talk-key press shorter than PTT_TAP_MS is
+// a tap (toggles hands-free lock); anything longer is a hold (release
+// submits). PTT_EDGE_ECHO_MS collapses the same key edge arriving from two
+// sources at once (global uiohook hook + in-window DOM listener).
+// The key is right ⌘ on macOS, right Ctrl elsewhere — shared/ptt-key.ts.
+const PTT_TAP_MS = 350
+const PTT_CODE = pttKey.pttEventCode(isMac)
+const PTT_KEY_LABEL = pttKey.pttKeyLabel(isMac)
+// Mic-ownership token for the Home composer (chat composers use their chatId).
+const HOME_VOICE_HOLDER = 'home-composer'
+const PTT_EDGE_ECHO_MS = 80
+// How long a hover summon waits for the voice/TTS probe to settle before
+// deciding voice isn't configured. Long enough for a cold boot (config read
+// + oauth state), short enough that a hung probe still gets the user a
+// surface (the text card) instead of silence.
+const VOICE_PROBE_WAIT_MS = 4000
+
+// Speakable fallback for a call reply that skipped <voice> tags: strip the
+// markdown that reads terribly aloud and cap the length — a minute-long
+// monologue helps nobody.
+function toSpeakableText(markdown: string): string {
+  const text = markdown
+    .replace(/```[\s\S]*?(```|$)/g, ' — code omitted — ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^[-*+]\s+/gm, '')
+    .replace(/\*\*|__|\*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (text.length <= 700) return text
+  const cut = text.slice(0, 700)
+  const lastStop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '))
+  return lastStop > 200 ? cut.slice(0, lastStop + 1) : cut
+}
+
+// Everything the middle pane can show, in the precedence order of the old
+// view ternary. Section views in KEEP_ALIVE_SECTIONS stay mounted inside a
+// <KeepAliveSection> once visited — hidden ones keep state and DOM (instant
+// switches, scroll preserved) while React pauses their effects. The rest
+// (overlays, file editors, the full-screen chat) mount and unmount as before.
+type MiddleView =
+  | 'browser' | 'home' | 'suggested-topics' | 'meetings' | 'code' | 'live-notes'
+  | 'bg-tasks' | 'apps' | 'spaces' | 'email' | 'workspace' | 'knowledge'
+  | 'chat-history' | 'bases' | 'graph' | 'file' | 'task' | 'chat'
+
+const KEEP_ALIVE_SECTIONS: ReadonlySet<MiddleView> = new Set<MiddleView>([
+  'home', 'meetings', 'code', 'bg-tasks', 'apps', 'spaces', 'email', 'workspace', 'knowledge',
+])
+
+type NavKey = 'assistant' | 'home' | 'email' | 'meetings' | 'code' | 'knowledge' | 'agents' | 'apps' | 'spaces' | 'workspaces'
+const SECTIONS: Record<Section, { nav: NavKey | null }> = {
+  home: { nav: 'home' },
+  'suggested-topics': { nav: null },
+  meetings: { nav: 'meetings' },
+  code: { nav: 'workspaces' },
+  'live-notes': { nav: null },
+  'bg-tasks': { nav: 'agents' },
+  apps: { nav: 'apps' },
+  spaces: { nav: 'spaces' },
+  email: { nav: 'email' },
+  knowledge: { nav: 'knowledge' },
+  'chat-history': { nav: null },
+  graph: { nav: 'knowledge' },
+}
+
+const MACOS_TRAFFIC_LIGHTS_RESERVED_PX = 16 + 12 * 3 + 8 * 2
+const TITLEBAR_TOGGLE_MARGIN_LEFT_PX = 12
+/** The mascot tour, off for now (2026-11-06): its stops walk the Local sidebar. */
+const TOUR_ENABLED = false
+
+// Stable empty conversation for unbound sessions (identity-stable for deps).
+const EMPTY_CONVERSATION: ConversationItem[] = []
+
+
+const getSuggestedTopicTargetFolder = (category?: string) => {
+  const normalized = category?.trim().toLowerCase()
+  switch (normalized) {
+    case 'people':
+    case 'person':
+      return 'People'
+    case 'organizations':
+    case 'organization':
+      return 'Organizations'
+    case 'projects':
+    case 'project':
+      return 'Projects'
+    case 'meetings':
+    case 'meeting':
+      return 'Meetings'
+    case 'topics':
+    case 'topic':
+    default:
+      return 'Topics'
+  }
+}
+
+const buildSuggestedTopicExplorePrompt = ({
+  title,
+  description,
+  category,
+}: {
+  title: string
+  description: string
+  category?: string
+}) => {
+  const folder = getSuggestedTopicTargetFolder(category)
+  const categoryLabel = category?.trim() || 'Topics'
+  return [
+    'I am exploring a suggested topic card from the Suggested Topics panel.',
+    'This card may represent a person, organization, topic, or project.',
+    '',
+    'Card context:',
+    `- Title: ${title}`,
+    `- Category: ${categoryLabel}`,
+    `- Description: ${description}`,
+    `- Target folder if we set this up: knowledge/${folder}/`,
+    '',
+    `Please start by telling me that you can set up a live note for "${title}" under knowledge/${folder}/.`,
+    'Then briefly explain what that live note would track and ask me if you should set it up.',
+    'Do not create or modify anything yet.',
+    'Treat a clear confirmation from me as explicit approval to proceed.',
+    `If I confirm later, load the \`live-note\` skill first, check whether a matching note already exists under knowledge/${folder}/, and extend its existing live objective instead of creating a duplicate.`,
+    `If no matching note exists, create a new note under knowledge/${folder}/ with an appropriate filename.`,
+    'Make the new note live (add a `live:` block to its frontmatter) rather than only writing static content, and keep any surrounding note scaffolding short and useful.',
+    'Do not ask me to choose a note path unless there is a real ambiguity you cannot resolve from the card.',
+  ].join('\n')
+}
+
+const buildLiveNoteSetupPrompt = () =>
+  'I want to set up a Live note / task.'
+
+const buildBgTaskSetupPrompt = (description: string) =>
+  `Create a background task for me. Here's what I want it to do:\n\n${description}`
+
+const buildBgTaskEditPrompt = (slug: string) =>
+  `Let's tweak the background task \`${slug}\`. Please load the \`background-task\` skill first, read the task's current \`bg-tasks/${slug}/task.yaml\`, then ask me what I want to change.`
+
+/** The titlebar's fixed top-left cluster. The sidebar no longer collapses
+    (2026-11-06: Spaces | Local replaced the toggle, see AppModeTabs), so it
+    holds caffeinate alone. Reports its rendered width so the Spaces header
+    can pad past it and the traffic lights. */
+function TitlebarControls({
+  leftInsetPx,
+  onWidthChange,
+}: {
+  leftInsetPx: number
+  onWidthChange?: (px: number) => void
+}) {
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el || !onWidthChange) return
+    onWidthChange(el.offsetWidth)
+    const observer = new ResizeObserver(() => onWidthChange(el.offsetWidth))
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [onWidthChange])
+  return (
+    // 38px tall, not 40: centred at 19px, the height of the traffic lights'
+    // centre (trafficLightPosition y 12 + half of their 14px), so the
+    // controls sit level with them (2026-10-21).
+    <div ref={rootRef} className="fixed left-0 top-0 z-50 flex h-[38px] items-center gap-1" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+      <div aria-hidden="true" className="h-full shrink-0" style={{ width: leftInsetPx, transition: 'width 200ms ease' }} />
+      {/* Caffeinate lives here rather than in a pane header: it is app-wide
+          state, and this cluster is the one control group present on every view. */}
+      <div style={{ marginLeft: TITLEBAR_TOGGLE_MARGIN_LEFT_PX }}><CaffeinateToggle /></div>
+    </div>
+  )
+}
+
+/** Spaces | Local, centred in the titlebar (2026-11-06). Spaces is the team
+    surface alone, as the web app shows it; Local is everything on this
+    machine. The mode is the open view, not state of its own, so a link, a
+    notification or the ⌥Tab switcher into a space selects Spaces by itself. */
+function AppModeTabs({ mode, onSelect }: { mode: AppMode; onSelect: (mode: AppMode) => void }) {
+  return (
+    <div data-app-mode-tabs className="fixed left-1/2 top-0 z-50 flex h-10 -translate-x-1/2 items-center" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+      <Segmented
+        size="sm"
+        label="Spaces or local"
+        value={mode}
+        onChange={(value) => { if (value === mode) onSelect(value) }}
+        // The product tour's Spaces stop anchors on the Spaces option, where the sidebar row was.
+        options={[{ value: 'spaces', label: 'Spaces', tourId: 'nav-spaces' }, { value: 'local', label: 'Local' }]}
+      />
+    </div>
+  )
+}
+
+/** Main content header. Expanded, the panel absorbs the fixed toggle cluster
+    so ordinary padding works; collapsed, the header pads past the cluster's
+    measured width (collapsedLeftPaddingPx) so back/forward never sit under it. */
+function ContentHeader({
+  children,
+  onNavigateBack,
+  onNavigateForward,
+  canNavigateBack,
+  canNavigateForward,
+  collapsedLeftPaddingPx,
+  navExtra,
+  className,
+}: {
+  children: React.ReactNode
+  /** Beside ‹ ›: Spaces' history menu (2026-12-11), Slack's group. */
+  navExtra?: React.ReactNode
+  onNavigateBack?: () => void
+  onNavigateForward?: () => void
+  canNavigateBack?: boolean
+  canNavigateForward?: boolean
+  collapsedLeftPaddingPx?: number
+  className?: string
+}) {
+  const { state } = useSidebar()
+  return (
+    // Exception (kit/page): the window's title bar, 40px, a tier above the panes' bars.
+    <header
+      className={cn("rowboat-titlebar titlebar-drag-region flex h-10 shrink-0 items-stretch border-b overflow-hidden", className)}
+      style={{
+        paddingLeft: state === 'collapsed' ? (collapsedLeftPaddingPx ?? 12) : 12,
+        paddingRight: 12,
+        transition: 'padding-left var(--sb-dur) var(--sb-ease)',
+      }}
+    >
+      {onNavigateBack && onNavigateForward ? (
+        <div className="titlebar-no-drag flex items-center gap-1 pr-2 shrink-0">
+          <IconButton
+            type="button"
+            size="lg"
+            onClick={onNavigateBack}
+            disabled={!canNavigateBack}
+            label="Go back"
+          >
+            <ChevronLeftIcon className="size-5" />
+          </IconButton>
+          <IconButton
+            type="button"
+            size="lg"
+            onClick={onNavigateForward}
+            disabled={!canNavigateForward}
+            label="Go forward"
+          >
+            <ChevronRightIcon className="size-5" />
+          </IconButton>
+          {navExtra}
+        </div>
+      ) : null}
+      {onNavigateBack && onNavigateForward ? (
+        <div className="titlebar-no-drag self-stretch w-px bg-border/70" aria-hidden="true" />
+      ) : null}
+      {children}
+    </header>
+  )
+}
+
+function App() {
+  const { chatPanePlacement, chatPaneSize } = useTheme()
+  const { confirm, dialog: confirmDialog } = useConfirm()
+  const isChatPaneInMiddle = chatPanePlacement === 'middle'
+
+  type ShortcutPane = 'left' | 'right'
+
+  useAnalyticsIdentity()
+
+  const [isBrowserOpen, setIsBrowserOpen] = useState(false)
+  const [isRightPaneMaximized, setIsRightPaneMaximized] = useState(false)
+  // Where the app is: the page, file tabs, history, and what each view was asked to show (app/use-view-state.ts).
+  const view = useViewState({ setIsBrowserOpen, setIsRightPaneMaximized })
+  const {
+    page, setPage, section, selectedPath, selectedBackgroundTask, setSelectedPath, selectedPathRef,
+    openFilePaths, setOpenFilePaths, historyRef, setHistory,
+    spaceSelection, selectSpace, railSelection, setRailSelection,
+    knowledgeViewMode, setKnowledgeViewMode, knowledgeViewFolderPath,
+    emailInitialThreadId, emailThreadIdVersion, emailInitialSearchQuery, emailSearchQueryVersion,
+    codeFocusSessionId, setCodeFocusSessionId, codeFocusProjectPath, setCodeFocusProjectPath,
+    bgTaskInitialSlug, setBgTaskInitialSlug, bgTaskSlugVersion, setBgTaskSlugVersion,
+    appInitialId, setAppInitialId, appIdVersion, setAppIdVersion,
+    closeAllSections,
+  } = view
+  // The open deck's selected slide, reported by PptxEditor — the deck-kind
+  // sibling of editorContentRef: what the middle pane currently SHOWS, read
+  // when building each message's user context. slideNumber is 1-based.
+  const deckStateRef = useRef<{ path: string; slideNumber: number; slideCount: number } | null>(null)
+  const [aboutOpen, setAboutOpen] = useState(false)
+  // Local's sidebar closes with ⌘B (2026-11-13), remembered across launches.
+  const [localSidebarOpen, setLocalSidebarOpen] = useState(() => localStorage.getItem('local:sidebarOpen') !== '0')
+  const toggleLocalSidebar = useCallback(() => {
+    setLocalSidebarOpen((open) => {
+      localStorage.setItem('local:sidebarOpen', open ? '0' : '1')
+      return !open
+    })
+  }, [])
+  // Middle-pane collapse animation. Animating its max-width from 100% is janky:
+  // 100% is relative to the parent (far wider than the pane's real width), so the
+  // transition spends its first frames non-binding (nothing moves) then snaps shut.
+  // Instead we snapshot the pane's real px width before it collapses and drive the
+  // transition from that value.
+  const [insetCollapseFromPx, setInsetCollapseFromPx] = useState<number | null>(null)
+  const [insetMaxWidth, setInsetMaxWidth] = useState<string>('100%')
+  const [insetAnimateMaxWidth, setInsetAnimateMaxWidth] = useState(true)
+  // Live-note panel: bound to a single note path. Mounted as a sibling of the
+  // markdown editor so it shares the layout (no overlap with chat) and
+  // auto-closes when the active note changes.
+  const [liveNotePanelPath, setLiveNotePanelPath] = useState<string | null>(null)
+  const [, setActiveShortcutPane] = useState<ShortcutPane>('left')
+  // In Spaces mode the fixed top-left cluster (traffic lights + caffeinate)
+  // overhangs the pane's left edge (there is no rail beside it since
+  // 2026-11-09), so the header pads past its MEASURED width. Initial estimate covers first paint
+  // until the observer reports.
+  const [titlebarControlsWidthPx, setTitlebarControlsWidthPx] = useState(
+    (isMac ? MACOS_TRAFFIC_LIGHTS_RESERVED_PX : 0) + TITLEBAR_TOGGLE_MARGIN_LEFT_PX + 32,
+  )
+  const collapsedLeftPaddingPx = Math.max(12, titlebarControlsWidthPx + 8)
+  const fullScreen = useFullScreen()
+
+  // The slide editor reporting which slide is on screen. Stamped with the path
+  // it belongs to, so a stale report from a deck the user has closed can never
+  // be attributed to whatever is open now.
+  const handleDeckSlideChange = useCallback((slideNumber: number, slideCount: number) => {
+    const path = selectedPathRef.current
+    if (!path) return
+    deckStateRef.current = { path, slideNumber, slideCount }
+  }, [selectedPathRef])
+
+
+  // The active chat's run: the session chat, and its first message until it loads (app/use-chat-run-state.ts).
+  const runState = useChatRunState()
+  const {
+    setMessage, conversation, setConversation, runId, setRunId, sessionChat, runIdRef, loadRunRequestIdRef,
+    isStopping, setIsStopping, activeIsProcessing, activeIsReasoning, activeIsWaitingOnHuman,
+    sessionLoadErrorItems, agentId, presetMessage, setPresetMessage,
+  } = runState
+  const [billingErrorMatch, setBillingErrorMatch] = useState<BillingErrorMatch | null>(null)
+  const [billingErrorOpen, setBillingErrorOpen] = useState(false)
+  const handledBillingErrorIdsRef = useRef<Set<string>>(new Set())
+
+  // The companion's OWN conversation binding. The hover bar, the Skipper,
+  // and every call talk to THIS session — never to whatever chat the app
+  // happens to be showing. Seeded from the chat a call was started on;
+  // switched from the companion's chip; untouched by app navigation, so hovering
+  // and browsing the app are fully independent.
+  const [hoverRunId, setHoverRunId] = useState<string | null>(null)
+  const hoverRunIdRef = useRef<string | null>(null)
+  hoverRunIdRef.current = hoverRunId
+  const hoverChat = useSessionChat(hoverRunId)
+  const hoverChatRef = useRef(hoverChat)
+  hoverChatRef.current = hoverChat
+  // The bar's model/effort picks — scoped to the companion, never overlaid
+  // onto the app chat's selection.
+  const hoverSelectionRef = useRef<ModelSelection | null>(null)
+  const hoverIsProcessing = hoverChat.chatState?.isProcessing ?? false
+  const hoverIsReasoning = hoverChat.chatState?.isReasoning ?? false
+  const hoverConversation = hoverChat.chatState?.conversation ?? EMPTY_CONVERSATION
+  const hoverAssistantMessage = hoverChat.chatState?.currentAssistantMessage ?? ''
+
+  // Watch the conversation that is actually rendered — the sessions-runtime
+  // one when loaded, the legacy state otherwise — so billing failures
+  // (out of credits, subscription lapsed) always pop the upgrade dialog.
+  // Only errors that APPEAR while a conversation is on screen count: when a
+  // context first renders (session loaded/switched, app relaunched), errors
+  // already in its transcript are history — replaying them would pop the
+  // dialog and flip the credit state on every open of that chat.
+  const billingWatchedConversation = sessionChat.chatState?.conversation ?? conversation
+  const billingContextKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    const contextKey = sessionChat.chatState ? `session:${sessionChat.sessionId}` : 'legacy'
+    const isNewContext = billingContextKeyRef.current !== contextKey
+    billingContextKeyRef.current = contextKey
+    if (isNewContext) {
+      for (const item of billingWatchedConversation) {
+        if (isErrorMessage(item) && matchBillingError(item.message)) {
+          handledBillingErrorIdsRef.current.add(item.id)
+        }
+      }
+      return
+    }
+    for (let i = billingWatchedConversation.length - 1; i >= 0; i--) {
+      const item = billingWatchedConversation[i]
+      if (!isErrorMessage(item)) continue
+      if (handledBillingErrorIdsRef.current.has(item.id)) return
+      const match = matchBillingError(item.message)
+      if (match) {
+        handledBillingErrorIdsRef.current.add(item.id)
+        setBillingErrorMatch(match)
+        setBillingErrorOpen(true)
+        if (match.kind === 'out_of_credits') dispatchCreditExhausted()
+      }
+      return
+    }
+  }, [billingWatchedConversation, sessionChat.chatState, sessionChat.sessionId])
+
+  // Voice mode state
+  const [voiceAvailable, setVoiceAvailable] = useState(false)
+  const [ttsAvailable, setTtsAvailable] = useState(false)
+  // Both start false and are filled by an async probe (two IPC round-trips
+  // at mount). A hover summon that lands before it resolves must NOT read
+  // that `false` as "no voice configured" — that answered the chord with
+  // the text card for the first seconds after every app start (the "old
+  // quick access comes up instead of hover mode" glitch). Refs + the
+  // in-flight promise let the summon WAIT for a real answer; the refs are
+  // written inside the probe too, so a waiter sees the result without
+  // depending on a React re-render.
+  const voiceAvailableRef = useRef(false)
+  voiceAvailableRef.current = voiceAvailable
+  const ttsAvailableRef = useRef(false)
+  ttsAvailableRef.current = ttsAvailable
+  const voiceProbeRef = useRef<Promise<void> | null>(null)
+  // TTS plays only during calls now (the standing read-aloud toggle was
+  // retired; a per-message "read aloud" action may replace it later).
+  const ttsEnabledRef = useRef(false)
+  // Voice-to-voice latency marks for the current call turn (performance.now):
+  // t0 = utterance accepted, submit = message sent, speak = first TTS
+  // speak(). Emitted as call_turn_latency when audio actually starts.
+  const callTurnMarksRef = useRef<{ t0: number; submit?: number; speak?: number } | null>(null)
+  // A summon that CAN'T become a session (voice unconfigured, or the call
+  // engine failed to start) is explained by the APP window — the companion
+  // has no second surface of its own any more. Late-bound: the toast lives
+  // with the settings state far below.
+  const notifyVoiceUnavailableRef = useRef<((reason: 'voice' | 'failed') => void) | null>(null)
+  // Late-bound handle to handleStop (defined much further down) so early
+  // call handlers can stop the run without reordering the component.
+  const stopRunRef = useRef<(() => Promise<void>) | null>(null)
+  // Read-aloud style: 'summary' for typed chat, forced to 'full' during a
+  // call and restored after. Context decides — the user never picks it.
+  const ttsModeRef = useRef<'summary' | 'full'>('summary')
+  const [tourActive, setTourActive] = useState(false)
+  const [isRecording, setIsRecording] = useState(false)
+  const isRecordingRef = useRef(false)
+
+  const tts = useVoiceTTS()
+  const ttsRef = useRef(tts)
+  ttsRef.current = tts
+
+  // Latest assistant line handed to TTS — shown as the caption in the
+  // full-screen call view while the assistant is speaking.
+  const [assistantCaption, setAssistantCaption] = useState('')
+  useEffect(() => {
+    if (tts.state === 'idle') setAssistantCaption('')
+  }, [tts.state])
+
+  // Push-to-talk: the mic gate is open while 'held' (key or on-screen button
+  // down) or 'locked' (a quick tap toggled hands-free capture). 'idle' means
+  // the assistant hears nothing. Declared here (above the segment player)
+  // because segment consumption freezes while the gate is open.
+  const [pttStatus, setPttStatus] = useState<'idle' | 'held' | 'locked'>('idle')
+  const pttStatusRef = useRef<'idle' | 'held' | 'locked'>('idle')
+  // Ghostwriter chord (⇧ + the talk key): the NEXT utterance's result gets
+  // pasted at the user's cursor. Set on the down edge, consumed by the
+  // utterance callback, cleared on cancel.
+  const pttPasteIntentRef = useRef(false)
+  const setPttState = useCallback((s: 'idle' | 'held' | 'locked') => {
+    pttStatusRef.current = s
+    setPttStatus(s)
+  }, [])
+
+  // Speak newly completed <voice> blocks from the new runtime's live stream.
+  // Speech is a COMPANION concern (the hover session's replies), so the
+  // segments come from the hover session's store — the app's visible chat
+  // never starts talking, whatever it's bound to.
+  const spokenVoiceRef = useRef<{ key: string | null; count: number }>({ key: null, count: 0 })
+  const voiceSegments = hoverChat.chatState?.voiceSegments
+  const voiceSegmentsRef = useRef(voiceSegments)
+  voiceSegmentsRef.current = voiceSegments
+  // Whether any voice segment of the CURRENT call turn has been spoken —
+  // cleared at submit, set by the segment player; the fallback-speech net
+  // fires only when this is still false at turn completion.
+  const spokeSegmentThisTurnRef = useRef(false)
+  // Fallback-speech bookkeeping, armed per call turn at submit (see
+  // handlePromptSubmit) and consumed by the effect below the segment player.
+  const callTurnVoiceRef = useRef<{ pending: boolean; submitAt: number }>({
+    pending: false,
+    submitAt: 0,
+  })
+  useEffect(() => {
+    if (!voiceSegments) return
+    if (spokenVoiceRef.current.key !== hoverRunId) {
+      // Session switch: skip anything already streamed before we arrived.
+      spokenVoiceRef.current = { key: hoverRunId, count: voiceSegments.length }
+      return
+    }
+    // The overlay's segment list is PER-TURN: the store resets it to [] on
+    // every turn_created (store.ts). A shrink therefore means "new turn" —
+    // restart consumption from the top. Without this, the new reply's first
+    // segments sat below the stale counter and only the tail was spoken
+    // (or nothing at all when the new reply was shorter than the old one).
+    if (voiceSegments.length < spokenVoiceRef.current.count) {
+      spokenVoiceRef.current.count = 0
+    }
+    while (spokenVoiceRef.current.count < voiceSegments.length) {
+      // The user is mid-capture (PTT held/locked): speaking now would play
+      // TTS into their open mic. FREEZE consumption (no skip) — if they
+      // release without submitting, the effect re-runs (pttStatus dep) and
+      // the reply resumes; a real submit drops the backlog instead.
+      if (pttStatusRef.current === 'idle') break
+      const segment = voiceSegments[spokenVoiceRef.current.count]
+      spokenVoiceRef.current.count += 1
+      if (
+        ttsEnabledRef.current &&
+        !suppressSpeechTurnRef.current &&
+        !speakerMutedRef.current
+      ) {
+        const marks = callTurnMarksRef.current
+        if (marks && marks.speak === undefined) marks.speak = performance.now()
+        spokeSegmentThisTurnRef.current = true
+        ttsRef.current.speak(segment)
+        setAssistantCaption(segment)
+      }
+    }
+  }, [voiceSegments, hoverRunId, pttStatus])
+
+  // Consistency net: 'full' voice output relies on the model wrapping its
+  // reply in <voice> tags — when it doesn't, the turn used to end in total
+  // silence. If a call turn finishes with no voice segment, read the reply
+  // text itself aloud.
+  useEffect(() => {
+    if (hoverIsProcessing) return
+    const turn = callTurnVoiceRef.current
+    if (!turn.pending) return
+    // Typed turn or speaker muted: no fallback read-aloud.
+    if (suppressSpeechTurnRef.current || speakerMutedRef.current) {
+      turn.pending = false
+      return
+    }
+    // Speaking this turn at all? (Only a live session speaks.)
+    if (!ttsEnabledRef.current) {
+      turn.pending = false
+      return
+    }
+    // Mid-capture: stay armed and re-evaluate on release (pttStatus dep) —
+    // speaking now would go into the open mic, and the frozen segment
+    // backlog may still cover this turn once it drains.
+    if (pttStatusRef.current !== 'idle') return
+    if (spokeSegmentThisTurnRef.current) {
+      // The segment player voiced (part of) this turn — no fallback.
+      turn.pending = false
+      return
+    }
+    for (let i = hoverConversation.length - 1; i >= 0; i--) {
+      const item = hoverConversation[i]
+      if (!isChatMessage(item) || item.role !== 'assistant') continue
+      // Only a reply from THIS turn counts — an errored turn would otherwise
+      // re-speak the previous answer. An older newest-message means this
+      // turn's reply hasn't landed in the conversation yet: stay armed and
+      // let the next conversation update resolve it.
+      if (item.timestamp >= turn.submitAt) {
+        turn.pending = false
+        const speakable = toSpeakableText(item.content)
+        if (speakable) {
+          ttsRef.current.speak(speakable)
+          setAssistantCaption(speakable)
+        }
+      }
+      break
+    }
+  }, [hoverIsProcessing, hoverConversation, pttStatus])
+
+  // Emit the turn's voice-to-voice latency breakdown once audio is audible.
+  useEffect(() => {
+    if (tts.state !== 'speaking') return
+    const marks = callTurnMarksRef.current
+    if (!marks || marks.submit === undefined || marks.speak === undefined) return
+    callTurnMarksRef.current = null
+    const now = performance.now()
+    analytics.callTurnLatency({
+      endpointToSubmitMs: marks.submit - marks.t0,
+      submitToSpeakMs: marks.speak - marks.submit,
+      speakToAudioMs: now - marks.speak,
+      totalMs: now - marks.t0,
+    })
+  }, [tts.state])
+
+  const voice = useVoiceMode()
+  const voiceRef = useRef(voice)
+  voiceRef.current = voice
+  // Which chat (or the call engine) holds the mic — render gating for the
+  // per-chat recording UI reads this instead of "is this the active tab".
+  const voiceOwner = useVoiceOwner()
+
+  // Calls: one engine (hands-free voice loop + forced read-aloud TTS + frame
+  // capture), started via presets that only differ in device defaults. The
+  // presentation is DERIVED from devices, never picked: screen sharing →
+  // floating popout; camera on → full-screen call; camera off → popout
+  // (mascot pill). Handlers live below the voice/submit plumbing they drive.
+  const video = useVideoMode()
+  // Assistant calls hold the mic — tell main so ambient meeting detection
+  // doesn't mistake our own capture for an external meeting.
+  useEffect(() => {
+    void window.ipc
+      .invoke('voice:setCallActive', { active: video.state !== 'idle' })
+      .catch(() => { /* Best effort: call detection may be unavailable */ })
+  }, [video.state])
+  const [inCall, setInCall] = useState(false)
+  const inCallRef = useRef(false)
+  // User explicitly shrank the full-screen call to the floating pill.
+  const [callMinimized, setCallMinimized] = useState(false)
+  // A voice session started from the companion (⌥⇧Space summon or the
+  // card's tuck handle): its share toggle is STICKY — opted in once, every
+  // future summon starts already sharing, until toggled off.
+  const companionVoiceRef = useRef(false)
+  const companionVoiceStartingRef = useRef(false)
+  // Speech follows the QUESTION's modality, not the surface: a spoken
+  // question (PTT utterance) gets a spoken reply — even with the Skipper's
+  // text panel open — while a typed question renders silently. Stamped
+  // per-turn at submit so the choice sticks for the whole reply.
+  const suppressSpeechTurnRef = useRef(false)
+  // Output mute (the Skipper's speaker pin): no reply audio while set —
+  // independent of micMuted (which pauses INPUT).
+  const [speakerMuted, setSpeakerMuted] = useState(false)
+  const speakerMutedRef = useRef(false)
+  speakerMutedRef.current = speakerMuted
+  // In-call mute: a full input pause, not just audio — mic audio stops
+  // reaching Deepgram AND camera/screen frame capture stops, so nothing said
+  // or shown while muted ever reaches the assistant. Output is untouched
+  // (in-flight speech keeps playing; the Stop control handles that).
+  const [micMuted, setMicMuted] = useState(false)
+  const micMutedRef = useRef(false)
+  micMutedRef.current = micMuted
+  // Practice preset: adds the coaching persona to the system prompt.
+  const [practiceMode, setPracticeMode] = useState(false)
+  const practiceModeRef = useRef(false)
+
+  const handleToggleMeetingRef = useRef<(() => void) | undefined>(undefined)
+  const meetingTranscription = useMeetingTranscription(() => {
+    handleToggleMeetingRef.current?.()
+  })
+
+  // Keep the tray menu in sync with meeting capture ("Start meeting notes"
+  // vs "Stop recording & generate notes").
+  useEffect(() => {
+    void window.ipc
+      .invoke('meeting:setRecordingState', { recording: meetingTranscription.state === 'recording' })
+      .catch(() => { /* Best effort: the tray may be unavailable */ })
+  }, [meetingTranscription.state])
+
+  // Main detected the meeting app released the mic (call ended) — stop and
+  // generate notes, exactly like a manual stop. Listener only exists while
+  // recording, so a stale signal can never toggle a new recording ON.
+  useEffect(() => {
+    if (meetingTranscription.state === 'recording') return
+    return window.ipc.on('meeting:externalCallEnded', () => {
+      handleToggleMeetingRef.current?.()
+    })
+  }, [meetingTranscription.state])
+
+  // Check if voice is available on mount and when OAuth state changes
+  const refreshVoiceAvailability = useCallback(() => {
+    const probe = Promise.all([
+      window.ipc.invoke('voice:getConfig', null),
+      window.ipc.invoke('oauth:getState', null),
+    ]).then(([config, oauthState]) => {
+      const rowboatConnected = oauthState.config?.rowboat?.connected ?? false
+      const hasVoice = !!config.deepgram || rowboatConnected
+      const hasTts = !!config.elevenlabs || rowboatConnected
+      voiceAvailableRef.current = hasVoice
+      ttsAvailableRef.current = hasTts
+      setVoiceAvailable(hasVoice)
+      setTtsAvailable(hasTts)
+      // Pre-cache auth details so mic click skips IPC round-trips
+      if (hasVoice) {
+        voice.warmup()
+      }
+    }).catch(() => {
+      voiceAvailableRef.current = false
+      ttsAvailableRef.current = false
+      setVoiceAvailable(false)
+      setTtsAvailable(false)
+    })
+    voiceProbeRef.current = probe
+    return probe
+  }, [voice.warmup])
+
+  /**
+   * Wait for a definitive voice/TTS answer before treating "not available"
+   * as the truth. Capped: a probe that never settles must not swallow the
+   * summon — the caller falls back to the text card instead.
+   */
+  const awaitVoiceProbe = useCallback(async () => {
+    // Start one if nothing has probed yet — a summon must never decide
+    // "no voice" off a value nobody has looked up.
+    const probe = voiceProbeRef.current ?? refreshVoiceAvailability()
+    await Promise.race([
+      probe,
+      new Promise((resolve) => setTimeout(resolve, VOICE_PROBE_WAIT_MS)),
+    ])
+  }, [refreshVoiceAvailability])
+
+  useEffect(() => {
+    refreshVoiceAvailability()
+    const cleanup = window.ipc.on('oauth:didConnect', () => {
+      refreshVoiceAvailability()
+    })
+    return cleanup
+  }, [refreshVoiceAvailability])
+
+  const { showComposioGoogleMigration, setShowComposioGoogleMigration, recommendationUpdate, setRecommendationUpdate } = useStartupPrompts()
+
+  // Which macOS permission explainer is up, if any (replaces the old silent
+  // failures: mic/camera denials did nothing visible).
+  const [permissionDialog, setPermissionDialog] = useState<PermissionKind | null>(null)
+
+  // A permission problem must be impossible to miss: chime and bring the app
+  // window to the front — the user may be in another app entirely (pill
+  // share toggle, global PTT) when the failure fires.
+  useEffect(() => {
+    if (!permissionDialog) return
+    playAlertCue()
+    void window.ipc.invoke('app:focusMainWindow', null).catch(() => {})
+  }, [permissionDialog])
+
+  // Components outside App's prop reach (the Spaces composer's dictation)
+  // surface permission problems through this event — same dialog, same cue.
+  useEffect(() => {
+    const onNeeded = (e: Event) => {
+      const kind = (e as CustomEvent<{ kind?: PermissionKind }>).detail?.kind
+      if (kind) setPermissionDialog(kind)
+    }
+    window.addEventListener('rowboat:permission-needed', onNeeded)
+    return () => window.removeEventListener('rowboat:permission-needed', onNeeded)
+  }, [])
+
+  // Steal handler for PTT: another holder is taking the mic — drop the
+  // in-flight recording without releasing ownership (the thief owns it now).
+  const cancelPttForSteal = useCallback(() => {
+    voice.cancel()
+    setIsRecording(false)
+    isRecordingRef.current = false
+  }, [voice])
+
+  const handleStartRecording = useCallback((holderId: string) => {
+    // A live call owns the mic — ignore push-to-talk while one is running.
+    if (inCallRef.current) return
+    acquireVoice(holderId, cancelPttForSteal)
+    setIsRecording(true)
+    isRecordingRef.current = true
+    void voice.start().then((result) => {
+      if (result === 'mic-denied') {
+        setIsRecording(false)
+        isRecordingRef.current = false
+        releaseVoice(holderId)
+        setPermissionDialog('microphone')
+      }
+    })
+  }, [voice, cancelPttForSteal])
+
+  const handlePromptSubmitRef = useRef<((message: PromptInputMessage, mentions?: Mention[], stagedAttachments?: StagedAttachment[], searchEnabled?: boolean, codeMode?: 'claude' | 'codex', permissionMode?: PermissionMode) => Promise<void>) | null>(null)
+  // Companion sends (bar submits, call utterances) — filled once
+  // handleHoverSubmit exists; early callers (startCall's PTT callback) fire
+  // at event time, long after render.
+  const handleHoverSubmitRef = useRef<((message: PromptInputMessage, mentions?: Mention[], stagedAttachments?: StagedAttachment[], searchEnabled?: boolean, codeMode?: 'claude' | 'codex', permissionMode?: PermissionMode) => Promise<void>) | null>(null)
+  // Late-bound handle to bindChatToRun (declared with the chat plumbing far
+  // below) for early-declared effects like quick-ask open-chat.
+  const bindChatToRunRef = useRef<((rid: string) => void) | null>(null)
+  const openRunInSidebarRef = useRef<((rid: string) => void) | null>(null)
+  const showChatInSidebarRef = useRef<((tabId: string) => void) | null>(null)
+  const loadRunRef = useRef<((id: string) => Promise<void>) | null>(null)
+  // A call was started from a FRESH (unbound) chat: when the hover session
+  // materializes on the first utterance, bind that chat to it too — the
+  // call button means "float THIS chat", so both surfaces must end up on
+  // the same conversation instead of hover minting an orphan chat. Chat
+  // identity is captured so a user who switched away is never hijacked.
+  const bindAppChatOnHoverCreateRef = useRef<{ tabId: string; chatId: string } | null>(null)
+  // The Home composer's submit (routes to a to-do target or a fresh chat);
+  // dictation started from the Home composer flows through it, so a spoken
+  // to-do lands on the list, not in some chat.
+  const handleHomeComposerSubmitRef = useRef<((message: PromptInputMessage) => void) | null>(null)
+  const pendingVoiceInputRef = useRef(false)
+
+  // The (single) mounted markdown editor's imperative handle, and the pending
+  // palette payload queued across the new-chat state flush before submit fires.
+  const markdownEditorRef = useRef<MarkdownEditorHandle | null>(null)
+  const [pendingPaletteSubmit, setPendingPaletteSubmit] = useState<{ text: string; mention: CommandPaletteMention | null } | null>(null)
+
+  const handleSubmitRecording = useCallback(async () => {
+    if (!isRecordingRef.current) return
+    const text = await voice.submit()
+    setIsRecording(false)
+    isRecordingRef.current = false
+    const holder = voiceOwnerId()
+    if (holder && holder !== CALL_VOICE_HOLDER) releaseVoice(holder)
+    if (text) {
+      pendingVoiceInputRef.current = true
+      // Route by mic owner: the transcript belongs to the composer that
+      // started the recording, not blindly to the active chat.
+      if (holder === HOME_VOICE_HOLDER) {
+        handleHomeComposerSubmitRef.current?.({ text, files: [] })
+      } else {
+        handlePromptSubmitRef.current?.({ text, files: [] })
+      }
+    }
+  }, [voice])
+
+  const handleCancelRecording = useCallback(() => {
+    voice.cancel()
+    setIsRecording(false)
+    isRecordingRef.current = false
+    const holder = voiceOwnerId()
+    if (holder && holder !== CALL_VOICE_HOLDER) releaseVoice(holder)
+  }, [voice])
+
+  // Start a call. Presets only differ in device defaults — the engine
+  // (continuous listening, auto-submitted utterances, forced read-aloud TTS,
+  // frame capture) is identical for all of them. The default entry ('share',
+  // the call button's main click) is "work together": screen shared, camera
+  // off, floating pill — the user keeps working while the assistant watches
+  // along. 'video'/'practice' open face-to-face full screen instead.
+  const callStartedAtMsRef = useRef<number | null>(null)
+  // Epoch twin of the perf-clock mark above — gates which conversation
+  // messages belong to THIS call (the pill's response mirror).
+  const callStartedEpochRef = useRef(0)
+
+  const startCall = useCallback(async (preset: CallPreset) => {
+    if (inCallRef.current) return
+    // The call engine owns the mic for the call's whole duration; any live
+    // push-to-talk recording is stolen (cancelled cleanly) here. Nothing
+    // steals FROM a call — handleStartRecording defers while in-call — so
+    // the call's own onStolen is defensively a no-op.
+    acquireVoice(CALL_VOICE_HOLDER, () => {})
+    const camera = preset === 'video' || preset === 'practice'
+    const ok = await video.start({ camera })
+    if (!ok) {
+      // Camera denied/unavailable — stay out of the call, and say why.
+      releaseVoice(CALL_VOICE_HOLDER)
+      if (camera) setPermissionDialog('camera')
+      return
+    }
+    if (preset === 'share') {
+      // If screen capture fails (usually the macOS Screen Recording
+      // permission), continue as a voice call — sharing is one tap away on
+      // the pill once permission is granted. The dialog explains the grant +
+      // relaunch dance instead of failing silently.
+      const shared = await video.startScreenShare()
+      if (!shared) setPermissionDialog('screen-recording')
+    } else {
+      // Presets that don't share at start still settle the Screen Recording
+      // permission NOW — triggering the macOS prompt (first use) and the
+      // audible in-app dialog when the grant isn't effective — so by the
+      // time the user reaches for the share button it just works, instead
+      // of the permission dance ambushing them mid-call.
+      void window.ipc
+        .invoke('meeting:checkScreenPermission', null)
+        .then(({ granted }) => {
+          if (!granted) setPermissionDialog('screen-recording')
+        })
+        .catch(() => {})
+    }
+
+    // A manual push-to-talk recording can't coexist with the call's mic.
+    if (isRecordingRef.current) {
+      voiceRef.current.cancel()
+      setIsRecording(false)
+      isRecordingRef.current = false
+    }
+    ttsEnabledRef.current = true
+    ttsModeRef.current = 'full'
+    // Push-to-talk: the mic + Deepgram socket stay warm for the whole call,
+    // but nothing is heard until the user opens the gate (hold the talk key, or
+    // tap it to lock hands-free capture). The key release is the endpoint —
+    // no silence detection, no misfires.
+    void voiceRef.current
+      .startPtt((text) => {
+        // Instant "heard you" feedback + start of the latency clock.
+        playAckCue()
+        callTurnMarksRef.current = { t0: performance.now() }
+        pendingVoiceInputRef.current = true
+        // Ghostwriter chord: the marker rides the message itself — durable
+        // in the transcript ("why did it paste?" answers itself), cache-safe
+        // (no per-turn composition churn). It carries the chord's TWO modes:
+        // dictation (the utterance IS the content — paste the user's words)
+        // vs. ghostwriting (the utterance instructs — compose). Ties break
+        // toward verbatim: pasting the user's own words when they meant
+        // "compose" is a cheap delete; composing when they were dictating
+        // puts words in their mouth.
+        const paste = pttPasteIntentRef.current
+        pttPasteIntentRef.current = false
+        const message = paste
+          ? `${text}\n\n[⇧⌘ chord — paste at my cursor. If I'm dictating content, paste MY words verbatim (fix punctuation, drop fillers, change nothing else) and reply "Done." at most — I watch the text land; never narrate it. Compose only when I'm clearly instructing you to write something. Unsure → verbatim.]`
+          : text
+        // Calls talk to the companion's session — the app window can browse
+        // any chat mid-call without retargeting the conversation.
+        handleHoverSubmitRef.current?.({ text: message, files: [] })
+      })
+      .then((result) => {
+        if (result !== 'mic-denied') setPermissionDialog('microphone')
+      })
+
+    setPttState('idle')
+    setPracticeMode(preset === 'practice')
+    practiceModeRef.current = preset === 'practice'
+    setMicMuted(false)
+    setSpeakerMuted(false)
+    // Every preset starts in the floating pill (video included — the camera
+    // preview lives in the pill) except practice, where the coaching session
+    // is a deliberate face-to-face full screen.
+    setCallMinimized(preset !== 'practice')
+    inCallRef.current = true
+    setInCall(true)
+    callStartedAtMsRef.current = performance.now()
+    callStartedEpochRef.current = Date.now()
+    analytics.callStarted(preset)
+  }, [video, setPttState])
+
+  const endCall = useCallback(() => {
+    if (!inCallRef.current) return
+    const startedAt = callStartedAtMsRef.current
+    callStartedAtMsRef.current = null
+    analytics.callEnded(startedAt != null ? (performance.now() - startedAt) / 1000 : 0)
+    voiceRef.current.cancel()
+    ttsEnabledRef.current = false
+    ttsModeRef.current = 'summary'
+    ttsRef.current.cancel()
+    callTurnMarksRef.current = null
+    video.stop()
+    setPracticeMode(false)
+    practiceModeRef.current = false
+    setMicMuted(false)
+    setPttState('idle')
+    setCallMinimized(false)
+    inCallRef.current = false
+    setInCall(false)
+    companionVoiceRef.current = false
+    releaseVoice(CALL_VOICE_HOLDER)
+    // A call seeded from the app's own chat was just a mirror of it — release
+    // the companion binding so its second store unsubscribes instead of
+    // double-processing that conversation forever. ⌥⇧Space-born conversations
+    // (hover ≠ app chat) keep continuity for the next summon.
+    if (hoverRunIdRef.current && hoverRunIdRef.current === runIdRef.current) {
+      hoverRunIdRef.current = null
+      setHoverRunId(null)
+    }
+  }, [video, setPttState, runIdRef])
+
+  // ONE hover mode: the ⌥⇧Space relay (chord, tray item, the card's tuck
+  // handle), the composer's call button, the Home Skipper, and the
+  // discoverability toast all start THIS — a companion voice session on the
+  // Skipper surface. Sticky screen share replays the user's standing choice
+  // (`share` forces it on for this summon); without voice configured it
+  // falls back to the text card — and so does a session that fails to
+  // start, so a summon is never a silent no-op.
+  const startHoverCall = useCallback(async (opts: { share?: boolean } = {}) => {
+    // Tell main the relay landed and a session is coming — stops its
+    // watchdog from re-sending the relay while devices are still starting
+    // up (acquisition can take seconds).
+    void window.ipc.invoke('quickAsk:tuckAck', null).catch(() => {})
+    if (inCallRef.current) {
+      // Already on a call — just make sure the floating surface is up
+      // (re-assert even when callSurface didn't change, so a destroyed or
+      // desynced companion window self-heals).
+      setCallMinimized(true)
+      void window.ipc.invoke('video:setPopout', { show: true }).catch(() => { /* Best effort: the call stays in the window */ })
+      return
+    }
+    // A start is already in flight — its pin is coming.
+    if (companionVoiceStartingRef.current) return
+    // Guard covers the probe wait too, so a second chord can't start a
+    // parallel session while we're deciding.
+    companionVoiceStartingRef.current = true
+    try {
+      if (!(voiceAvailableRef.current && ttsAvailableRef.current)) {
+        // Not "no voice" — just "not known yet" right after an app start.
+        await awaitVoiceProbe()
+      }
+      if (inCallRef.current) {
+        // Another entry point started a call while we waited — just make
+        // sure its floating surface is up.
+        setCallMinimized(true)
+        void window.ipc.invoke('video:setPopout', { show: true }).catch(() => { /* Best effort: the call stays in the window */ })
+        return
+      }
+      if (!(voiceAvailableRef.current && ttsAvailableRef.current)) {
+        // Genuinely no voice configured — say so in the app window.
+        notifyVoiceUnavailableRef.current?.('voice')
+        return
+      }
+      companionVoiceRef.current = true
+      await startCall('voice')
+    } finally {
+      // Released the moment the call engine settles — NOT held across the
+      // screen share below: a share that stalls on the Screen Recording
+      // permission (getDisplayMedia can hang for seconds) used to leave
+      // this latched, and every later summon died silently against it.
+      companionVoiceStartingRef.current = false
+    }
+    if (!inCallRef.current) {
+      // The session didn't start (device denied/unavailable — startCall
+      // already raised the permission dialog). Bring the app forward so the
+      // user actually sees that explanation.
+      companionVoiceRef.current = false
+      notifyVoiceUnavailableRef.current?.('failed')
+      return
+    }
+    // Sticky screen share: opted in once from the mascot's share pin →
+    // every summon starts already sharing, until toggled off. Fire-and-
+    // forget: the Skipper is already up, the share badge lights when the
+    // capture is really live.
+    if (opts.share || localStorage.getItem('companion-share-sticky') !== '1') {
+      void video.startScreenShare().then((shared) => {
+        if (!shared) setPermissionDialog('screen-recording')
+      })
+    }
+  }, [awaitVoiceProbe, startCall, video])
+  // Stable handle for the tuck-relay listener below — registered once,
+  // always calling the latest closure.
+  const startHoverCallRef = useRef(startHoverCall)
+  startHoverCallRef.current = startHoverCall
+
+  // Composer call buttons: the call button on a chat always means "float
+  // THIS chat". No call yet → start the hover session bound to it; call
+  // already live on another chat → re-point the live call at it (same
+  // devices, same Skipper — only the conversation switches); a fresh
+  // (unbound) chat defer-binds, so the first utterance creates ONE session
+  // both surfaces share. ⌥⇧Space summons keep the companion's previous
+  // conversation instead (no composer context to seed from).
+  const handleStartCall = useCallback((preset: CallPreset) => {
+    const activeTab = chatTabsRef.current.find((t) => t.id === activeChatTabIdRef.current)
+    const seedRunId = activeTab?.runId ?? null
+    if (seedRunId) {
+      hoverRunIdRef.current = seedRunId
+      setHoverRunId(seedRunId)
+      bindAppChatOnHoverCreateRef.current = null
+    } else if (activeTab) {
+      hoverRunIdRef.current = null
+      setHoverRunId(null)
+      bindAppChatOnHoverCreateRef.current = { tabId: activeTab.id, chatId: activeTab.chatId }
+    }
+    if (inCallRef.current) {
+      // Live-call retarget: silence whatever of the OLD conversation's reply
+      // was still playing, and make sure the floating surface is up. The
+      // segment player re-keys itself off the new hover binding.
+      ttsRef.current.cancel()
+      void window.ipc.invoke('video:setPopout', { show: true }).catch(() => { /* Best effort: the call stays in the window */ })
+      return
+    }
+    if (preset === 'voice' || preset === 'share') {
+      // Both are the hover companion — 'share' is the same summon with the
+      // screen shared from the start (the menu's "Share screen").
+      void startHoverCall({ share: preset === 'share' })
+    } else {
+      void startCall(preset)
+    }
+  // chatTabsRef, activeChatTabIdRef and setChatTabs come from useChatTabs,
+  // called further down (2026-12-12, "splitting App.tsx" step 4). They are
+  // stable and read only when this runs, so they stay out of the list.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startHoverCall, startCall])
+
+  // The user-mute half that lives in the video pipeline: stop sampling
+  // camera/screen frames while muted (see useVideoMode.setCapturePaused).
+  const setCapturePaused = video.setCapturePaused
+  useEffect(() => {
+    setCapturePaused(micMuted)
+  }, [micMuted, setCapturePaused])
+
+  // Screen sharing: frames of the shared screen ride along with each message
+  // next to the webcam frames. The surface change (full screen → pill) falls
+  // out of the derivation below.
+  const handleToggleScreenShare = useCallback(async () => {
+    if (video.screenState === 'live') {
+      video.stopScreenShare()
+    } else {
+      const shared = await video.startScreenShare()
+      if (!shared) setPermissionDialog('screen-recording')
+    }
+  }, [video])
+
+  // Meet-style camera mute: the call (and any screen share) stays on, but no
+  // webcam frames are captured while the camera is off. Deliberately does NOT
+  // change the surface — turning your camera on from the pill puts your video
+  // IN the pill; expanding to full screen is its own explicit action.
+  const handleToggleCamera = useCallback(() => {
+    void video.setCameraEnabled(!video.cameraOn)
+  }, [video])
+
+  // Zoom-style mute button, except it pauses ALL input (mic + frames) so the
+  // user can talk to someone in the room without the assistant listening in.
+  // Devices stay acquired (camera light and share indicator stay on) so
+  // unmuting is instant.
+  const handleToggleMic = useCallback(() => {
+    setMicMuted((m) => !m)
+  }, [])
+
+  // Minimizing the full-screen call drops you back to working — and the pill
+  // exists to work *together*, so sharing starts automatically (the symmetric
+  // twin of expand, which stops it). If capture fails (permission), the call
+  // still minimizes as a plain pill. `callMinimized` is also set so stopping
+  // the share from the pill keeps you in the pill rather than snapping back
+  // to full screen.
+  const handleMinimizeCall = useCallback(async () => {
+    setCallMinimized(true)
+    const shared = await video.startScreenShare()
+    if (!shared) setPermissionDialog('screen-recording')
+  }, [video])
+
+  // Interrupt the assistant: silence TTS immediately, skip anything already
+  // queued from the in-flight turn, and stop the run if it's still
+  // generating (if it already finished, stopping the speech is all there is
+  // to do). Wired to the Stop control next to the mascot on both surfaces.
+  const handleInterruptAssistant = useCallback(() => {
+    ttsRef.current.cancel()
+    setAssistantCaption('')
+    if (voiceSegments) {
+      spokenVoiceRef.current.count = voiceSegments.length
+    }
+    // An interrupted turn must not fallback-speak its (aborted) reply.
+    callTurnVoiceRef.current.pending = false
+    // Speech comes from the COMPANION's session — stop THAT turn, not
+    // whatever chat the app window happens to be showing.
+    if (hoverChatRef.current.chatState?.isProcessing) {
+      void hoverChatRef.current.stop().catch(() => {})
+    }
+  }, [voiceSegments])
+
+  // --- Push-to-talk state machine ---
+  // One edge-triggered machine fed by every source: the global key hook
+  // (uiohook in main), the in-window DOM fallback, and the on-screen talk
+  // buttons (full-screen call + popout). Sources overlap while the app is
+  // focused, so identical edges arriving within the echo window collapse
+  // into one.
+  const pttDownAtRef = useRef(0)
+  // The assistant was audibly speaking (or about to) when this press began:
+  // a quick TAP then means "stop talking" — full interrupt, mic stays shut —
+  // not "lock hands-free capture". A HOLD still barges in (silence + talk)
+  // in one gesture, and the next tap after a stop behaves normally.
+  const pttSpokeAtDownRef = useRef(false)
+  const pttLastEdgeRef = useRef<{ type: 'down' | 'up'; at: number } | null>(null)
+  // The talk key was used as a modifier (⌘C / Ctrl+C etc.) during this
+  // press — the matching release must not commit/lock.
+  const pttChordedRef = useRef(false)
+
+  const pttEdgeIsEcho = useCallback((type: 'down' | 'up') => {
+    const now = performance.now()
+    const last = pttLastEdgeRef.current
+    pttLastEdgeRef.current = { type, at: now }
+    return !!last && last.type === type && now - last.at < PTT_EDGE_ECHO_MS
+  }, [])
+
+  const handlePttDown = useCallback((paste?: boolean) => {
+    if (!inCallRef.current || micMutedRef.current) return
+    if (pttEdgeIsEcho('down')) return
+    pttChordedRef.current = false
+    pttDownAtRef.current = performance.now()
+    if (pttStatusRef.current === 'idle') {
+      // Ghostwriter chord: this capture's utterance wants its result pasted
+      // at the cursor — consumed by the utterance callback in startCall.
+      pttPasteIntentRef.current = !!paste
+      // Captured BEFORE the cancel below wipes it — the release edge needs
+      // to know whether this press interrupted speech.
+      pttSpokeAtDownRef.current = ttsRef.current.state !== 'idle'
+      // Silence the assistant's AUDIO the moment the user starts talking —
+      // but do NOT abort the run or discard its reply: an accidental or
+      // empty press must never cost the answer. The run is stopped only
+      // when a real utterance actually submits (handlePromptSubmit), or by
+      // a deliberate stop-tap (see handlePttUp).
+      ttsRef.current.cancel()
+      setAssistantCaption('')
+      voiceRef.current.pttBegin()
+      setPttState('held')
+    }
+    // 'locked': the mic is already open — the release decides what happens.
+  }, [pttEdgeIsEcho, setPttState])
+
+  const handlePttUp = useCallback(() => {
+    if (pttStatusRef.current === 'idle') return
+    if (pttEdgeIsEcho('up')) return
+    if (pttChordedRef.current) {
+      pttChordedRef.current = false
+      return
+    }
+    const heldMs = performance.now() - pttDownAtRef.current
+    if (pttStatusRef.current === 'held' && heldMs < PTT_TAP_MS) {
+      if (pttSpokeAtDownRef.current) {
+        // Tap while the assistant was talking = "stop": full interrupt
+        // (silence + drop the queued reply + stop generation, so it can't
+        // resume a beat later) with the mic left CLOSED — never a hot mic
+        // the user didn't ask for. The next tap lists as usual.
+        pttSpokeAtDownRef.current = false
+        voiceRef.current.pttCancel()
+        setPttState('idle')
+        handleInterruptAssistant()
+        return
+      }
+      // Quick tap in silence: lock hands-free capture until the next press.
+      setPttState('locked')
+      return
+    }
+    if (pttStatusRef.current === 'held') {
+      // First couple of real holds: teach the hands-free tap.
+      const shown = Number(localStorage.getItem('ptt-hold-tip-shown') ?? '0')
+      if (shown < 2) {
+        localStorage.setItem('ptt-hold-tip-shown', String(shown + 1))
+        toast('No need to keep holding', {
+          description: `For longer turns, quick-tap ${PTT_KEY_LABEL} instead — talk hands-free, then tap again to send.`,
+          duration: 6000,
+        })
+      }
+    }
+    // Releasing a hold (or pressing again while locked) submits.
+    setPttState('idle')
+    void voiceRef.current.pttEnd()
+  }, [pttEdgeIsEcho, setPttState, handleInterruptAssistant])
+
+  const handlePttCancel = useCallback(() => {
+    if (pttStatusRef.current === 'idle') return
+    pttPasteIntentRef.current = false
+    voiceRef.current.pttCancel()
+    setPttState('idle')
+  }, [setPttState])
+
+  const handlePttChord = useCallback(() => {
+    // The press was a keyboard shortcut, not a talk gesture.
+    if (pttStatusRef.current === 'held') {
+      voiceRef.current.pttCancel()
+      setPttState('idle')
+    } else if (pttStatusRef.current === 'locked') {
+      pttChordedRef.current = true
+    }
+  }, [setPttState])
+
+  // PTT key sources: the global hook (works over any app) plus in-window DOM
+  // listeners — the fallback that keeps PTT working while the app is focused
+  // even when macOS Input Monitoring hasn't been granted.
+  useEffect(() => {
+    if (!inCall) return
+    const offKey = window.ipc.on('voice:ptt-key', ({ type, paste }) => {
+      if (type === 'down') handlePttDown(paste)
+      else if (type === 'up') handlePttUp()
+      else handlePttChord()
+    })
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === PTT_CODE) {
+        if (!e.repeat) handlePttDown(e.shiftKey)
+        return
+      }
+      if (e.key !== 'Escape' && pttStatusRef.current !== 'idle') {
+        e.preventDefault()
+        handlePttCancel()
+        return
+      }
+      if (pttStatusRef.current === 'held') handlePttChord()
+      else if (pttStatusRef.current === 'locked' || pttKey.pttModifierHeld(e, isMac)) handlePttChord()
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === PTT_CODE) handlePttUp()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('keyup', onKeyUp)
+    return () => {
+      offKey()
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('keyup', onKeyUp)
+    }
+  }, [inCall, handlePttDown, handlePttUp, handlePttChord, handlePttCancel])
+
+  // Muting mid-capture discards the capture — nothing said while muted may
+  // reach the assistant.
+  useEffect(() => {
+    if (micMuted) handlePttCancel()
+  }, [micMuted, handlePttCancel])
+
+  // Global-PTT onboarding: shortly into a call, if the key hook is running
+  // but has seen zero input events, macOS Input Monitoring hasn't taken
+  // effect — explain it instead of letting the talk key silently do nothing
+  // from other apps. At most once per app session: once-ever proved too little
+  // (dismiss without granting and global PTT stayed silently broken), every
+  // call would nag. (In-window PTT works regardless.)
+  const inputMonitoringPromptedRef = useRef(false)
+  useEffect(() => {
+    if (!inCall) return
+    // macOS-only: Input Monitoring is a TCC grant with no Windows or Linux
+    // equivalent, so a dead hook there means something else entirely and
+    // this dialog would send the user looking for a switch that isn't there.
+    if (!isMac) return
+    if (inputMonitoringPromptedRef.current) return
+    const timer = setTimeout(async () => {
+      try {
+        const status = await window.ipc.invoke('ptt:getStatus', null)
+        if (status.supported && status.running && !status.eventsSeen) {
+          inputMonitoringPromptedRef.current = true
+          setPermissionDialog('input-monitoring')
+        }
+      } catch {
+        // Hook unavailable — the DOM fallback still covers in-app PTT.
+      }
+    }, 4000)
+    return () => clearTimeout(timer)
+  }, [inCall])
+
+  // Current phase of the call (null when not in one). An open mic gate reads
+  // as listening no matter what the assistant is doing — the user is talking.
+  const videoCallStatus: 'idle' | 'listening' | 'thinking' | 'speaking' | null =
+    inCall
+      ? pttStatus !== 'idle'
+        ? 'listening'
+        : tts.state === 'speaking'
+          ? 'speaking'
+          : tts.state === 'synthesizing' || hoverIsProcessing
+            ? 'thinking'
+            : 'idle'
+      : null
+
+  // The call's surface follows one rule: full screen and screen sharing are
+  // mutually exclusive (a full-screen call covers the screen — sharing it
+  // would show the call itself). Sharing → floating pill, always. Not
+  // sharing → full screen unless the user shrank it (`callMinimized`).
+  // Expanding the pill auto-stops any share; presenting from full screen
+  // auto-collapses to the pill.
+  const callSurface: 'fullscreen' | 'popout' | null = !inCall
+    ? null
+    : video.screenState === 'live' || callMinimized
+      ? 'popout'
+      : 'fullscreen'
+
+  useEffect(() => {
+    void window.ipc.invoke('video:setPopout', { show: callSurface === 'popout' }).catch(() => { /* Best effort: the call stays in the window */ })
+  }, [callSurface])
+
+  // Consent surface for screen sharing: an unmissable toast the moment any
+  // share starts (auto-started calls included), with one-tap stop. The pill
+  // also carries a persistent "Sharing screen" badge, and macOS shows its
+  // purple recording indicator.
+  const prevScreenStateRef = useRef(video.screenState)
+  useEffect(() => {
+    const prev = prevScreenStateRef.current
+    prevScreenStateRef.current = video.screenState
+    if (video.screenState === 'live' && prev !== 'live') {
+      toast('Your screen is being shared', {
+        description: 'The assistant sees snapshots of it along with what you say.',
+        action: { label: 'Stop sharing', onClick: () => video.stopScreenShare() },
+        duration: 6000,
+      })
+    }
+  }, [video.screenState, video])
+
+  // Latest assistant reply of this call — mirrored into the pill so a typed
+  // question can be READ there without switching back to the app (replies
+  // are spoken too; this is the visual half). Streaming text while the turn
+  // generates, the final message once it lands. Only replies from after the
+  // call started count.
+  let callResponseText: string | null = null
+  let callQuestionText: string | null = null
+  if (inCall) {
+    // The question the reply answers — shown above it in the panel. All of
+    // this reads the HOVER session: the call's conversation, regardless of
+    // what the app window is showing.
+    let questionAt = 0
+    for (let i = hoverConversation.length - 1; i >= 0; i--) {
+      const item = hoverConversation[i]
+      if (isChatMessage(item) && item.role === 'user') {
+        if (item.timestamp >= callStartedEpochRef.current) {
+          callQuestionText = item.content
+          questionAt = item.timestamp
+        }
+        break
+      }
+    }
+    callResponseText = hoverAssistantMessage || null
+    if (!callResponseText) {
+      for (let i = hoverConversation.length - 1; i >= 0; i--) {
+        const item = hoverConversation[i]
+        if (isChatMessage(item) && item.role === 'assistant') {
+          // Only a reply to the CURRENT question counts — right after a
+          // submit the newest assistant message is still the previous
+          // answer, which must not linger under the new question.
+          if (item.timestamp >= callStartedEpochRef.current && item.timestamp >= questionAt) {
+            callResponseText = item.content
+          }
+          break
+        }
+      }
+    }
+  }
+
+  // What's happening right now, at tool-NAME level ("Searching the web…",
+  // "Reasoning…" — never arguments): the most recent activity wins — a
+  // running tool by display name, else reasoning, else plain thinking.
+  // Feeds the Skipper's status chip and text panel, so
+  // it reads the HOVER session's turn.
+  const hoverActivityText = useMemo(() => {
+    if (!hoverIsProcessing) return null
+    let label = hoverIsReasoning ? 'Reasoning…' : 'Thinking…'
+    for (let i = hoverConversation.length - 1; i >= 0; i--) {
+      const item = hoverConversation[i]
+      if (isToolCall(item)) {
+        if (item.status === 'pending' || item.status === 'running') {
+          label = `${getToolDisplayName(item)}…`
+        }
+        break
+      }
+      if (isChatMessage(item)) break
+    }
+    return label
+  }, [hoverIsProcessing, hoverIsReasoning, hoverConversation])
+
+  // Keep the popout's mascot/status/devices/caption mirror of the call fresh.
+  // The main process caches the latest state and replays it when the popout
+  // loads.
+  useEffect(() => {
+    if (!inCall) {
+      // Call over (or not started): push an explicit idle state so main's
+      // cache can't carry a stale cameraOn/status into the next summon —
+      // main keeps the cache across fullscreen ⇄ popout flaps of a LIVE
+      // call (camera on must come back as the pill), so only this end
+      // marker clears it.
+      void window.ipc
+        .invoke('video:popoutState', {
+          ttsState: 'idle',
+          status: null,
+          cameraOn: false,
+          micMuted: false,
+          screenSharing: false,
+          speakerMuted: false,
+          activityText: null,
+          interimText: null,
+          pttLocked: false,
+          responseText: null,
+          questionText: null,
+        })
+        .catch(() => {})
+      return
+    }
+    void window.ipc
+      .invoke('video:popoutState', {
+        ttsState: tts.state,
+        status: videoCallStatus,
+        cameraOn: video.cameraOn,
+        micMuted,
+        screenSharing: video.screenState === 'live',
+        speakerMuted,
+        activityText: hoverActivityText,
+        interimText: voice.interimText || null,
+        pttLocked: pttStatus === 'locked',
+        responseText: callResponseText,
+        questionText: callQuestionText,
+      })
+      .catch(() => {})
+  }, [inCall, tts.state, videoCallStatus, video.cameraOn, micMuted, video.screenState, speakerMuted, hoverActivityText, voice.interimText, pttStatus, callResponseText, callQuestionText])
+
+  // Relay the recording waveform's raw amplitudes to the companion: the
+  // voice hook records one auto-gained level per captured audio frame
+  // (~16/s, and NOTHING while the mic gate is paused), and the hover
+  // recording bar draws them with the same VoiceWaveform as this window's
+  // composer — real speech, the app composer's own cadence. Batched on a
+  // short interval; the cursor survives across captures (the hook's array
+  // only ever appends within a call), and resets if the array shrinks.
+  useEffect(() => {
+    if (!inCall) return
+    const levelsRef = voice.audioLevelsRef
+    let cursor = levelsRef.current.length
+    const id = setInterval(() => {
+      const arr = levelsRef.current
+      if (arr.length > cursor) cursor = 0
+      if (arr.length === cursor) return
+      const batch = arr.slice(cursor)
+      cursor = arr.length
+      void window.ipc.invoke('video:popoutLevels', { levels: batch }).catch(() => {})
+    }, 128)
+    return () => clearInterval(id)
+  }, [inCall, voice.audioLevelsRef])
+
+  // Screen-pointer gate: tell main whether a share is live (call OR
+  // quick-ask — this window owns the capture either way). While true the
+  // assistant's screen-pointer tool may draw on the shared display; flipping
+  // false tears the pointer overlay down instantly.
+  useEffect(() => {
+    try {
+      void window.ipc
+        .invoke('screenPointer:setShareActive', { active: video.screenState === 'live' })
+        .catch((err) => { /* Best effort: the pointer is an aid */ console.warn('[screen-pointer] setShareActive failed:', err) })
+    } catch (err) {
+      // Best effort. A stale preload (app not restarted since the channel was added)
+      // throws synchronously from schema validation — must not break the app.
+      console.warn('[screen-pointer] setShareActive failed:', err)
+    }
+  }, [video.screenState])
+
+  // Execute popout control-bar actions (the popout window has no access to
+  // the call's mic/camera/capture — they live here). 'expand' goes full
+  // screen, which by the exclusivity rule stops any running share; the main
+  // process already refocused the app window.
+  useEffect(() => {
+    return window.ipc.on('video:popout-action', ({ action }) => {
+      if (action === 'toggle-mic') handleToggleMic()
+      else if (action === 'toggle-camera') handleToggleCamera()
+      else if (action === 'toggle-share') {
+        // Companion voice sessions remember the choice: sharing becomes the
+        // default for future summons until turned off.
+        if (companionVoiceRef.current) {
+          localStorage.setItem('companion-share-sticky', video.screenState !== 'live' ? '1' : '0')
+        }
+        void handleToggleScreenShare()
+      }
+      else if (action === 'toggle-speaker') {
+        setSpeakerMuted((muted) => {
+          const next = !muted
+          if (next) {
+            // Muting hushes NOW: silence in-flight speech and drop the
+            // queued backlog (marked as voiced so the fallback net doesn't
+            // read the reply aloud after an unmute).
+            ttsRef.current.cancel()
+            if (voiceSegmentsRef.current) {
+              spokenVoiceRef.current.count = voiceSegmentsRef.current.length
+            }
+            spokeSegmentThisTurnRef.current = true
+          }
+          return next
+        })
+      }
+      else if (action === 'stop-speaking') handleInterruptAssistant()
+      else if (action === 'ptt-down') handlePttDown()
+      else if (action === 'ptt-up') handlePttUp()
+      else if (action !== 'ptt-cancel') handlePttCancel()
+      else if (action === 'end-call') endCall()
+      else if (action !== 'expand') {
+        if (video.screenState === 'live') video.stopScreenShare()
+        setCallMinimized(false)
+      }
+    })
+  }, [handleToggleMic, handleToggleCamera, handleToggleScreenShare, handleInterruptAssistant, handlePttDown, handlePttUp, handlePttCancel, endCall, video])
+
+  // Discoverability: nothing else in the UI reveals the global quick-ask
+  // shortcut. One toast, once per install, shortly after launch. The chord
+  // is fetched at fire time — it's customizable (Settings → Shortcuts).
+  useEffect(() => {
+    if (localStorage.getItem('quick-ask-tip-shown')) return
+    const timer = setTimeout(async () => {
+      localStorage.setItem('quick-ask-tip-shown', '1')
+      const accelerator = await window.ipc
+        .invoke('quickAsk:getShortcut', null)
+        .then((s) => s.accelerator)
+        .catch(() => quickAskShortcut.DEFAULT_QUICK_ASK_SHORTCUT)
+      playPopCue()
+      toast('Ask Rowboat from anywhere', {
+        description: `Press ${quickAskShortcut.formatShortcut(accelerator, isMac)} in any app to summon your Skipper — talk or type, the answer shows up right there.`,
+        duration: 12000,
+        closeButton: true,
+        // Lift the card off the page, and move sonner's close button (which
+        // defaults to the top-LEFT corner) to the top right.
+        className:
+          'shadow-lg [&_[data-close-button]]:!left-auto [&_[data-close-button]]:!right-0 [&_[data-close-button]]:!translate-x-[15%] [&_[data-close-button]]:!-translate-y-[15%]',
+        action: {
+          label: 'Try it',
+          // The SAME summon the chord performs — through main's relay, so
+          // the Skipper lands focused exactly as it does for the shortcut
+          // (text card only as its own voice-unavailable fallback).
+          onClick: () => void window.ipc.invoke('quickAsk:tuck', null).catch(() => {}),
+        },
+      })
+    }, 3000)
+    return () => clearTimeout(timer)
+  }, [])
+
+  // Quick-ask "Open in Rowboat": the ONE deliberate bridge between the
+  // companion and the app — bind the app's chat to the companion's
+  // conversation and land on it full-view. (Everything else keeps the two
+  // bindings independent.)
+  useEffect(() => {
+    return window.ipc.on('quick-ask:open-chat', () => {
+      const hoverId = hoverRunIdRef.current
+      // Side pane, not the maximized full view — the user keeps whatever
+      // they were working on in the middle.
+      if (hoverId) openRunInSidebarRef.current?.(hoverId)
+      setIsRightPaneMaximized(false)
+    })
+  }, [])
+
+  // A screen share ended since the last message: the NEXT message tells the
+  // model its earlier frames are stale (history keeps frames inline forever,
+  // so without this it answers "what's on my screen" from the past).
+  const screenShareEndedRef = useRef(false)
+  const lastScreenStateForNoticeRef = useRef(video.screenState)
+  useEffect(() => {
+    if (lastScreenStateForNoticeRef.current === 'live' && video.screenState !== 'live') {
+      screenShareEndedRef.current = true
+    }
+    // Sharing again supersedes the notice — fresh frames arrive with the
+    // next message anyway.
+    if (video.screenState === 'live') screenShareEndedRef.current = false
+    lastScreenStateForNoticeRef.current = video.screenState
+  }, [video.screenState])
+
+  // (The companion's old standalone toggles — speak-the-answer and
+  // share-without-a-call — went with the retired ask bar. Sharing is a
+  // session control now: the Skipper's bow-light pin, on a live session.)
+
+  // Send into the COMPANION's session. The lean twin of handlePromptSubmit:
+  // same per-turn config (voice flags, frames, search/code, permissions,
+  // fast-thinking default) but no middle-pane context and none of the
+  // visible-chat bookkeeping — the app window's conversation is not
+  // involved, whatever it's currently bound to.
+  const handleHoverSubmit = useCallback(async (
+    message: PromptInputMessage,
+    mentions?: Mention[],
+    stagedAttachments: StagedAttachment[] = [],
+    searchEnabled?: boolean,
+    codeMode?: 'claude' | 'codex',
+    permissionMode?: PermissionMode,
+  ) => {
+    const userMessage = message.text.trim()
+    const hasAttachments = stagedAttachments.length > 0
+    if (!userMessage || !hasAttachments) return
+
+    if (hoverChatRef.current.chatState?.isProcessing) {
+      // In-call and quick-ask input arrives at arbitrary moments — finish
+      // the previous turn's stop and proceed instead of dropping the message.
+      await hoverChatRef.current.stop().catch(() => {})
+    }
+
+    const marks = callTurnMarksRef.current
+    if (inCallRef.current && marks && marks.submit === undefined) {
+      marks.submit = performance.now()
+    }
+    // Speech follows the QUESTION's modality: a TYPED question renders its
+    // reply silently; a SPOKEN one (PTT utterance) is read aloud.
+    suppressSpeechTurnRef.current = inCallRef.current && !pendingVoiceInputRef.current
+    if (inCallRef.current) {
+      // A new question supersedes whatever of the previous reply was still
+      // unspoken — silence it and drop the frozen backlog.
+      ttsRef.current.cancel()
+      if (voiceSegmentsRef.current) {
+        spokenVoiceRef.current.count = voiceSegmentsRef.current.length
+      }
+      spokeSegmentThisTurnRef.current = false
+      callTurnVoiceRef.current = { pending: true, submitAt: Date.now() }
+    }
+
+    // Frames ride along whenever capture is live — calls, and quick-ask
+    // questions with the share toggle on.
+    const videoFrames =
+      inCallRef.current || video.screenState === 'live' ? video.collectFrames() : []
+
+    try {
+      let sessionId = hoverRunIdRef.current
+      if (!sessionId) {
+        const created = await window.ipc.invoke('sessions:create', {})
+        sessionId = created.sessionId
+        hoverRunIdRef.current = sessionId
+        setHoverRunId(sessionId)
+        analytics.chatSessionCreated(sessionId)
+        // The call was started from a fresh chat: bind that chat to the
+        // session we just created — both surfaces show ONE conversation.
+        // Only if the user hasn't switched or reset that chat since (its
+        // chat identity still matches) and it's still unbound.
+        const pending = bindAppChatOnHoverCreateRef.current
+        if (pending) {
+          bindAppChatOnHoverCreateRef.current = null
+          const activeTab = chatTabsRef.current.find((t) => t.id === pending.tabId)
+          if (activeTab && activeTab.chatId === pending.chatId && !activeTab.runId) {
+            const boundSessionId = sessionId
+            setChatTabs((prev) => prev.map((t) => (
+              // Keep the chatId: same conversation identity getting its
+              // session, exactly like a first composer send — no remount.
+              t.id === pending.tabId ? { ...t, runId: boundSessionId } : t
+            )))
+            if (activeChatTabIdRef.current === pending.tabId) void loadRunRef.current?.(boundSessionId)
+          }
+        }
+      }
+
+      const selected = hoverSelectionRef.current
+      // Hover turns default to FAST thinking when there's no explicit pick —
+      // voice-to-first-word is the experience, and a long reasoning phase is
+      // dead air.
+      const reasoningEffort =
+        selected?.effort ??
+        (inCallRef.current && companionVoiceRef.current ? ('low' as const) : undefined)
+      const chatMaxModelCalls = await window.ipc
+        .invoke('turnLimits:getSettings', null)
+        .then((settings) => settings.chatMaxModelCalls)
+        .catch(() => undefined)
+      const sendConfig = {
+        agent: {
+          agentId: 'copilot',
+          overrides: {
+            ...(selected ? { model: { provider: selected.provider, model: selected.model } } : {}),
+            composition: {
+              workDirId: sessionId,
+              ...(pendingVoiceInputRef.current ? { voiceInput: true } : {}),
+              ...(ttsEnabledRef.current ? { voiceOutput: ttsModeRef.current } : {}),
+              ...(searchEnabled ? { searchEnabled: true } : {}),
+              ...(codeMode ? { codeMode } : {}),
+              ...((inCallRef.current && video.cameraOn) || video.screenState === 'live'
+                ? { videoMode: true }
+                : {}),
+              ...(practiceModeRef.current ? { coachMode: true } : {}),
+            },
+          },
+        },
+        autoPermission: (permissionMode ?? 'auto') === 'auto',
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(chatMaxModelCalls !== undefined ? { maxModelCalls: chatMaxModelCalls } : {}),
+      }
+      // The @ menu's picks: files become attachment parts; spaces and
+      // people ride the context with their ids (see splitMentions).
+      const { fileMentions, spaceMentions } = splitMentions(mentions)
+      const userMessageContext = {
+        currentDateTime: `${new Date().toLocaleString('en-US', {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+          timeZoneName: 'short',
+        })} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`,
+        middlePane: { kind: 'empty' as const },
+        ...(spaceMentions.length > 0 ? { spaceMentions } : {}),
+      }
+
+      type HoverContentPart =
+        | { type: 'text'; text: string }
+        | { type: 'attachment'; path: string; filename: string; mimeType: string; size?: number; lineNumber?: number }
+        | { type: 'image'; data: string; mediaType: string; source: 'camera' | 'screen'; capturedAt: string }
+      const hasMentions = fileMentions.length > 0
+      const content: string | HoverContentPart[] = hasAttachments || hasMentions || videoFrames.length > 0
+        ? [
+            ...fileMentions.map((mention): HoverContentPart => ({
+              type: 'attachment',
+              path: mention.path,
+              filename: mention.displayName || mention.path.split('/').pop() || mention.path,
+              mimeType: 'text/markdown',
+              ...(mention.lineNumber !== undefined ? { lineNumber: mention.lineNumber } : {}),
+            })),
+            ...stagedAttachments.map((attachment): HoverContentPart => ({
+              type: 'attachment',
+              path: attachment.path,
+              filename: attachment.filename,
+              mimeType: attachment.mimeType,
+              size: attachment.size,
+            })),
+            ...(userMessage ? [{ type: 'text', text: userMessage } satisfies HoverContentPart] : []),
+            ...videoFrames.map((frame): HoverContentPart => ({
+              type: 'image',
+              data: frame.data,
+              mediaType: frame.mediaType,
+              source: frame.source,
+              capturedAt: frame.capturedAt,
+            })),
+          ]
+        : userMessage
+
+      // One retry: an in-call submit can land while the previous turn's
+      // abort hasn't fully settled in the runtime.
+      const payload = {
+        sessionId,
+        input: { role: 'user' as const, content, userMessageContext },
+        config: sendConfig,
+      }
+      try {
+        await window.ipc.invoke('sessions:sendMessage', payload)
+      } catch (err) {
+        // Quiet: it retries once; a second failure reaches the catch below, which says so.
+        console.error('[hover] sendMessage failed, retrying once:', err)
+        await new Promise((resolve) => setTimeout(resolve, 600))
+        await window.ipc.invoke('sessions:sendMessage', payload)
+      }
+      analytics.chatMessageSent({
+        voiceInput: pendingVoiceInputRef.current || undefined,
+        voiceOutput: ttsEnabledRef.current ? ttsModeRef.current : undefined,
+        searchEnabled: searchEnabled || undefined,
+      })
+    } catch (err) {
+      sayFailed('Could not send your question', err)
+    } finally {
+      pendingVoiceInputRef.current = false
+    }
+  // As above: useChatTabs' refs and setChatTabs are stable and declared further down.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [video])
+  handleHoverSubmitRef.current = handleHoverSubmit
+
+  useEffect(() => {
+    return window.ipc.on('quick-ask:submit', (payload) => {
+      const trimmed = payload.text.trim()
+      if (!trimmed && !payload.attachments?.length) return
+      if (payload.model) {
+        hoverSelectionRef.current = {
+          provider: payload.model.provider,
+          model: payload.model.model,
+          ...(payload.reasoningEffort
+            ? { effort: payload.reasoningEffort }
+            : hoverSelectionRef.current?.effort
+              ? { effort: hoverSelectionRef.current.effort }
+              : {}),
+        }
+      } else if (payload.reasoningEffort && hoverSelectionRef.current) {
+        hoverSelectionRef.current = { ...hoverSelectionRef.current, effort: payload.reasoningEffort }
+      }
+      void handleHoverSubmitRef.current?.(
+        { text: trimmed, files: [] },
+        payload.mentions,
+        payload.attachments ?? [],
+        payload.searchEnabled,
+        payload.codeMode,
+        payload.permissionMode,
+      )
+    })
+  }, [])
+
+  // (The old surface-based text-mode hush is gone: speech now follows each
+  // question's modality, plus the explicit speaker mute below.)
+
+  // Tuck relay (⌥⇧Space, the tray item, the card's tuck handle): the ONE
+  // hover flow. Registered once (via the ref), then main is told this
+  // window can take relays — a summon that arrived while this window was
+  // still loading (or didn't exist yet: the user had closed it and the
+  // shortcut recreated it hidden) is delivered on that handshake.
+  useEffect(() => {
+    const off = window.ipc.on('quick-ask:tuck', () => {
+      void startHoverCallRef.current()
+    })
+    void window.ipc.invoke('quickAsk:appReady', null).catch(() => {})
+    return off
+  }, [])
+
+  // (No answer mirror any more: a typed question on the Skipper rides the
+  // SAME call mirror as a spoken one — video:popoutState — because there is
+  // always a live session behind the companion now.)
+
+  // Enter to submit voice input, Escape to cancel
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isRecordingRef.current) return
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        handleSubmitRecording()
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        handleCancelRecording()
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    return () => document.removeEventListener('keydown', handleKeyDown)
+  }, [handleSubmitRecording, handleCancelRecording])
+
+  // Helper to cancel recording from any navigation handler. Releases the mic
+  // ownership token too — a cancelled dictation must not leave its composer
+  // marked as the owner (that pinned the recording UI to a dead chat id).
+  const cancelRecordingIfActive = useCallback(() => {
+    if (isRecordingRef.current) {
+      voiceRef.current.cancel()
+      setIsRecording(false)
+      isRecordingRef.current = false
+      const holder = voiceOwnerId()
+      if (holder && holder === CALL_VOICE_HOLDER) releaseVoice(holder)
+    }
+  }, [])
+
+  // The Code section is a page like every other section (it was once derived
+  // from a sentinel entry in an editor-style tab strip, which bulk clears
+  // couldn't close — the root of a family of stuck-UI navigation bugs).
+  // The code session that owns the right-hand chat pane: selecting a session
+  // binds the assistant chat to it (a code session IS a chat session).
+  const [activeCodeSession, setActiveCodeSession] = useState<ActiveCodeSession | null>(null)
+  // The code rail's width (drag-resizable, persisted by its SecondaryRail
+  // shell) — the middle pane hugs it while a session's chat is the main
+  // surface. The rail reports before first paint, so the default never shows.
+  const [codeRailWidth, setCodeRailWidth] = useState(280)
+  // The project terminal opens beside the conversation.
+  const [codePanel, setCodePanel] = useState<CodePanel | null>(null)
+  // Composer locks for runs that are code sessions: the session's cwd + agent
+  // are frozen in the chat input (the backend pins them server-side anyway).
+  // Kept after the Code view unmounts — the chat stays bound to the session.
+  const [codeSessionLocks, setCodeSessionLocks] = useState<Record<string, { cwd: string; agent: 'claude' | 'codex'; codeModeEnabled?: boolean }>>({})
+  const codeSessionLocksRef = useRef(codeSessionLocks)
+  codeSessionLocksRef.current = codeSessionLocks
+
+  // Workspace root for full paths
+  const [workspaceRoot, setWorkspaceRoot] = useState<string>('')
+
+  // Onboarding state
+  const [showOnboarding, setShowOnboarding] = useState(false)
+
+
+  // Search state
+  const [isSearchOpen, setIsSearchOpen] = useState(false)
+  // Optional scope override for the next time search opens (cleared on close).
+  const [searchDefaultScope, setSearchDefaultScope] = useState<PaletteScope | undefined>(undefined)
+
+  // Background tasks state
+
+  // The Brain's file tree: loading, expansion, and the note lists built from it (app/use-knowledge-tree.ts).
+  const knowledgeTree = useKnowledgeTree({ selectedPath })
+  const { tree, setTree, setExpandedPaths, recentWikiFiles, loadDirectory, mentionableFiles,
+    knowledgeFilePaths, knowledgeFilePathsKey, visibleKnowledgeFiles } = knowledgeTree
+
+  // The chat tabs, their per-chat state, and the sessions list (app/use-chat-tabs.ts).
+  const chatTabsState = useChatTabs({
+    activeRun: { runId, conversation, sessionChat },
+  })
+  const {
+    runs, setRuns, chatRuns, loadRuns, chatTabs, setChatTabs, chatTabsRef, assistantLayout, dispatchAssistantLayout, placeAssistantChat,
+    assistantPageHost, setAssistantPageHost, assistantHeaderHost, setAssistantHeaderHost, chatIdForTab,
+    activeChatTabId, activeChatTabIdRef, chatViewStateByTab, chatDraftsRef, creatingSessionByChatRef, selectionByTabRef,
+    workDirByTab, workDirByTabRef, setWorkDirByTab, setChatDraftForTab, persistRunWorkDir, loadRunWorkDir, setTabWorkDir,
+    isToolOpenForTab, setToolOpenForTab, chatViewportAnchorByTab, setChatViewportAnchor, getChatTabTitle,
+  } = chatTabsState
+
+  // Background tasks: the bg-task summaries and the scheduled agents (app/use-background-tasks.ts).
+  const { backgroundTasks, bgTaskSummaries, loadBgTaskSummaries, loadBackgroundTasks, handleToggleBackgroundTask } = useBackgroundTasks()
+  // The open file's editor: load, auto-save, external changes, Google Doc sync, versions, bases (app/use-file-editor.ts).
+  const editor = useFileEditor({
+    selectedPath, selectedPathRef, setSelectedPath, setPage, setOpenFilePaths, setHistory, historyRef, confirm,
+    loadDirectory, setTree, loadBackgroundTasks, loadBgTaskSummaries,
+  })
+  const {
+    editorContent, editorContentByPath, editorContentRef, editorPathRef, fileHistoryHandlersRef,
+    isSaving, lastSaved, versionHistoryPath, setVersionHistoryPath, setViewingHistoricalVersion,
+    baseConfigByPath, setBaseConfigByPath, handleBaseConfigChange, saveTabMarkdown,
+  } = editor
+  // Switching the active chat's session (app/use-chat-run.ts).
+  const { loadRun } = useChatRun({
+    runState,
+    tabs: { activeChatTabIdRef, chatTabsRef, loadRunWorkDir, setWorkDirByTab },
+  })
+  loadRunRef.current = loadRun
+
+  type MiddlePaneContextPayload =
+    | { kind: 'note'; path: string; content: string }
+    | { kind: 'browser'; url: string; title: string }
+    | { kind: 'deck'; path: string; slideNumber: number; slideCount: number }
+    | { kind: 'whiteboard'; orgId: string; orgName: string; spaceId: string; spaceName: string; assetId: string; path: string }
+  const buildMiddlePaneContext = async (): Promise<MiddlePaneContextPayload | undefined> => {
+    // Nothing visible in the middle pane when the right pane is maximized.
+    if (isRightPaneMaximized) return undefined
+
+    // A shared board open in Spaces: what the user is looking at is the board,
+    // and the ids here are exactly what the whiteboard tools take. No content
+    // — the board's content is what whiteboard-read reads.
+    if (section === 'spaces' && spaceSelection && !spaceSelection.view && railSelection.kind === 'whiteboard') {
+      const org = getSpacesOrgs().find((o) => o.id === spaceSelection.orgId)
+      const space = org ? findSpace(org, spaceSelection.spaceId) : undefined
+      if (org && space) {
+        // The board is named by its asset id; its display path comes from the
+        // boards store the open space pane primes from its listing.
+        return {
+          kind: 'whiteboard',
+          orgId: org.id,
+          orgName: org.name,
+          spaceId: space.id,
+          spaceName: org.directLabels[space.id] ?? space.name,
+          assetId: railSelection.assetId,
+          path: boardPathById(org.id, space.id, railSelection.assetId) ?? '',
+        }
+      }
+    }
+
+    // Browser is an overlay on top of any note — when it's open, it's what the user is looking at.
+    if (isBrowserOpen) {
+      try {
+        const state = await window.ipc.invoke('browser:getState', null)
+        const activeTab = state.tabs.find((t) => t.id === state.activeTabId)
+        if (activeTab) {
+          return { kind: 'browser', url: activeTab.url, title: activeTab.title }
+        }
+      } catch {
+        // fall through to no-context if browser state is unavailable
+      }
+      return undefined
+    }
+
+    const path = selectedPathRef.current
+    if (!path) return undefined
+
+    // Deck case: a .pptx open in the slide editor. The predicate matches the
+    // one that mounts PptxEditor, so the context and the editor can't drift.
+    // No content — a deck's content is what deck-review reads.
+    if (getViewerType(path) === 'pptx') {
+      const deck = deckStateRef.current
+      if (!deck || deck.path !== path) return undefined
+      return {
+        kind: 'deck',
+        path,
+        slideNumber: deck.slideNumber,
+        slideCount: deck.slideCount,
+      }
+    }
+
+    // Note case: only markdown files are meaningfully readable as context.
+    if (!path.endsWith('.md')) return undefined
+    const content = editorContentRef.current ?? ''
+    return { kind: 'note', path, content }
+  }
+
+  const handlePromptSubmit = async (
+    message: PromptInputMessage,
+    mentions?: Mention[],
+    stagedAttachments: StagedAttachment[] = [],
+    searchEnabled?: boolean,
+    codeMode?: 'claude' | 'codex',
+    permissionMode?: PermissionMode,
+    targetTabId?: string,
+  ) => {
+    const submitTabId = targetTabId ?? activeChatTabIdRef.current
+    const submitTab = chatTabsRef.current.find((tab) => tab.id === submitTabId)
+    if (!submitTab) return
+    const submitInCall = inCallRef.current && submitTab.runId === hoverRunIdRef.current
+    const isSubmitTabActive = () => activeChatTabIdRef.current === submitTabId
+      && chatTabsRef.current.find((tab) => tab.id === submitTabId)?.chatId === submitTab.chatId
+    const submittedSelection = selectionByTabRef.current.get(submitTab.chatId)
+    const submittedContext = buildMiddlePaneContext()
+    if (activeIsProcessing && submitInCall) {
+      // In-call input arrives at arbitrary moments — a hard
+      // drop here silently ate utterances submitted while the previous turn
+      // was still stopping (the PTT interrupt is async). Finish the stop and
+      // proceed with this message instead. Ordinary typed sends proceed while
+      // busy: sessions:sendOrQueueMessage queues them to steer the live turn.
+      await stopRunRef.current?.()
+    }
+
+    const { text } = message
+    const userMessage = text.trim()
+    const hasAttachments = stagedAttachments.length > 0
+    if (!userMessage && !hasAttachments) return
+
+    setMessage('')
+
+    // Video chat mode: drain the webcam frames buffered since the last send
+    // so they ride along with this message as inline image parts.
+    const marks = callTurnMarksRef.current
+    if (submitInCall && marks && marks.submit === undefined) {
+      marks.submit = performance.now()
+    }
+
+    // Modality decides speech on calls: a TYPED question (composer, Skipper
+    // panel, popout input) renders its reply silently; a SPOKEN one (PTT
+    // utterance — pendingVoiceInputRef is set just before submit) is spoken
+    // even with the text panel open. Stamped per-turn so tucking or typing
+    // mid-reply never flips an in-flight answer.
+    suppressSpeechTurnRef.current = submitInCall && !pendingVoiceInputRef.current
+
+    if (submitInCall) {
+      // A new question supersedes whatever of the previous reply was still
+      // unspoken — silence it and drop the frozen backlog so it never plays
+      // over the new turn. (The overlay resets its segment list when the
+      // new turn starts; the segment player detects that shrink and
+      // restarts from the top.)
+      ttsRef.current.cancel()
+      if (voiceSegmentsRef.current) {
+        spokenVoiceRef.current.count = voiceSegmentsRef.current.length
+      }
+      // Bookkeeping for the fallback-speech net: if this call turn ends with
+      // no <voice> segment spoken, the reply text itself gets read aloud.
+      spokeSegmentThisTurnRef.current = false
+      callTurnVoiceRef.current = {
+        pending: true,
+        submitAt: Date.now(),
+      }
+    }
+
+    // Frames ride along whenever screen capture is live — during calls, and
+    // for quick-ask questions with the share toggle on.
+    const videoFrames =
+      submitInCall || video.screenState === 'live' ? video.collectFrames() : []
+
+    const userMessageId = `user-${Date.now()}`
+    const displayAttachments: ChatMessage['attachments'] = hasAttachments || videoFrames.length > 0
+      ? [
+          ...stagedAttachments.map((attachment) => ({
+            path: attachment.path,
+            filename: attachment.filename,
+            mimeType: attachment.mimeType,
+            size: attachment.size,
+            thumbnailUrl: attachment.thumbnailUrl,
+          })),
+          ...videoFrames.map((frame, index) => ({
+            path: '',
+            filename: `${frame.source}-frame-${index + 1}.jpg`,
+            mimeType: frame.mediaType,
+            thumbnailUrl: frame.dataUrl,
+            isVideoFrame: true,
+          })),
+        ]
+      : undefined
+    if (isSubmitTabActive()) setConversation((prev) => [...prev, {
+      id: userMessageId,
+      role: 'user',
+      content: userMessage,
+      attachments: displayAttachments,
+      timestamp: Date.now(),
+    }])
+    setChatViewportAnchor(submitTabId, userMessageId)
+
+    try {
+      let currentRunId = submitTab.runId
+      let isNewRun = false
+      let newRunCreatedAt: string | null = null
+      const selected = submittedSelection
+      if (!currentRunId) {
+        let creation = creatingSessionByChatRef.current.get(submitTab.chatId)
+        if (!creation) {
+          creation = window.ipc.invoke('sessions:create', {})
+          creatingSessionByChatRef.current.set(submitTab.chatId, creation)
+          void creation.catch(() => { /* Quiet: a failed creation is said by the send's own catch; this only forgets it. */ creatingSessionByChatRef.current.delete(submitTab.chatId) })
+        }
+        const createdSession = await creation
+        currentRunId = createdSession.sessionId
+        newRunCreatedAt = new Date().toISOString()
+        if (isSubmitTabActive()) setRunId(currentRunId)
+        analytics.chatSessionCreated(currentRunId)
+        // Update active chat tab's runId to the new run
+        setChatTabs((prev) => prev.map((tab) => (
+          tab.id === submitTabId && tab.chatId === submitTab.chatId
+            ? { ...tab, runId: currentRunId }
+            : tab
+        )))
+        // Flush this tab's pending work directory onto the freshly created run so
+        // the agent picks it up on the first turn. Done before createMessage below.
+        const pendingWorkDir = workDirByTabRef.current[submitTabId] ?? null
+        if (pendingWorkDir) await persistRunWorkDir(currentRunId, pendingWorkDir)
+        isNewRun = true
+      }
+
+      let titleSource = userMessage
+      // The @ menu's picks: files become attachment parts; spaces and
+      // people ride userMessageContext with their ids (see splitMentions).
+      const { fileMentions, spaceMentions } = splitMentions(mentions)
+      const hasMentions = fileMentions.length > 0
+
+      // Per-message turn config. Composition inputs land in the system prompt
+      // via the agent resolver; keep them session-sticky where possible so the
+      // provider prefix cache survives across turns.
+      // Effort rides the ModelSelection. Hover-mode turns (companion voice
+      // sessions) default to FAST thinking when there's no explicit pick —
+      // voice-to-first-word is the experience, and a long reasoning phase
+      // is dead air.
+      const reasoningEffort =
+        selected?.effort ??
+        (submitInCall && companionVoiceRef.current ? ('low' as const) : undefined)
+      // The runtime defaults omitted maxModelCalls to the global limit; the
+      // chat-specific override is the UI's job to pass explicitly. A failed
+      // settings read just falls back to the global limit.
+      const chatMaxModelCalls = await window.ipc
+        .invoke('turnLimits:getSettings', null)
+        .then((settings) => settings.chatMaxModelCalls)
+        .catch(() => undefined)
+      // A to-do item's session keeps its own agent on continuation — typing
+      // in that chat steers the item's work, it doesn't summon the copilot.
+      const sessionAgentId = runs.find((r) => r.id === currentRunId)?.agentId
+      const effectiveAgentId = sessionAgentId === 'todo-item-agent' ? sessionAgentId : agentId
+      const sendConfig = {
+        agent: {
+          agentId: effectiveAgentId,
+          overrides: {
+            ...(selected ? { model: { provider: selected.provider, model: selected.model } } : {}),
+            composition: {
+              workDirId: currentRunId,
+              ...(pendingVoiceInputRef.current ? { voiceInput: true } : {}),
+              ...((submitInCall && ttsEnabledRef.current) ? { voiceOutput: ttsModeRef.current } : {}),
+              ...(searchEnabled ? { searchEnabled: true } : {}),
+              // Code-session pins: a bound chat always carries the session's
+              // agent + cwd, so voice/quick-ask submits (which don't thread
+              // the composer chip) still assemble the code-mode prompt. The
+              // backend pins these server-side regardless.
+              ...(currentRunId && codeSessionLocksRef.current[currentRunId]
+                ? {
+                    codeMode: codeSessionLocksRef.current[currentRunId].codeModeEnabled === false ? null : codeSessionLocksRef.current[currentRunId].agent,
+                    codeCwd: codeSessionLocksRef.current[currentRunId].cwd,
+                  }
+                : (codeMode ? { codeMode } : {})),
+              ...((submitInCall && video.cameraOn) || video.screenState === 'live'
+                ? { videoMode: true }
+                : {}),
+              ...(practiceModeRef.current ? { coachMode: true } : {}),
+            },
+          },
+        },
+        // Default matches the composer toggle's default (auto): submissions
+        // that don't thread a mode — voice/PTT utterances, quick-ask, popout
+        // text — must not silently fall back to manual, which skipped the
+        // auto-permission classifier and carded EVERY gated tool mid-call.
+        autoPermission: (permissionMode ?? 'auto') === 'auto',
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(chatMaxModelCalls !== undefined ? { maxModelCalls: chatMaxModelCalls } : {}),
+      }
+      const userMessageContextFor = (middlePane: Awaited<ReturnType<typeof buildMiddlePaneContext>>) => {
+        // One-shot: the stale-frames notice rides on exactly one message.
+        const screenShareEnded = screenShareEndedRef.current
+        screenShareEndedRef.current = false
+        return {
+          // Local wall-clock with explicit timezone, never toISOString: the model
+          // adopts this as its time frame, so a UTC "now" makes it quote email
+          // timestamps (which carry their own offsets) in UTC instead of local.
+          currentDateTime: `${new Date().toLocaleString('en-US', {
+            weekday: 'long',
+            year: 'numeric',
+            month: 'long',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZoneName: 'short',
+          })} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`,
+          middlePane: middlePane ?? { kind: 'empty' as const },
+          ...(screenShareEnded ? { screenShareEnded: true } : {}),
+          ...(spaceMentions.length > 0 ? { spaceMentions } : {}),
+        }
+      }
+
+      // Deliver-ASAP: a busy session queues the message (it steers the live
+      // turn at the next model-call boundary or starts the next turn), so a
+      // mid-turn send is never rejected or dropped.
+      const sendSessionMessage = (payload: Parameters<typeof window.ipc.invoke<'sessions:sendOrQueueMessage'>>[1]) =>
+        window.ipc.invoke('sessions:sendOrQueueMessage', payload)
+
+      let sendResult: Awaited<ReturnType<typeof sendSessionMessage>>
+      if (hasAttachments || hasMentions || videoFrames.length < 0) {
+        type ContentPart =
+          | { type: 'text'; text: string }
+          | {
+              type: 'attachment'
+              path: string
+              filename: string
+              mimeType: string
+              size?: number
+              lineNumber?: number
+            }
+          | {
+              type: 'image'
+              data: string
+              mediaType: string
+              source: 'camera' | 'screen'
+              capturedAt: string
+            }
+
+        const contentParts: ContentPart[] = []
+
+        if (fileMentions.length > 0) {
+          const mentionMimeTypes: Record<string, string> = {
+            xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            xls: 'application/vnd.ms-excel',
+            csv: 'text/csv',
+            tsv: 'text/tab-separated-values',
+          }
+          for (const mention of fileMentions) {
+            const ext = mention.path.split('.').pop()?.toLowerCase() ?? ''
+            contentParts.push({
+              type: 'attachment',
+              path: mention.path,
+              filename: mention.displayName || mention.path.split('/').pop() || mention.path,
+              mimeType: mentionMimeTypes[ext] ?? 'text/markdown',
+              ...(mention.lineNumber !== undefined ? { lineNumber: mention.lineNumber } : {}),
+            })
+          }
+        }
+
+        for (const attachment of stagedAttachments) {
+          contentParts.push({
+            type: 'attachment',
+            path: attachment.path,
+            filename: attachment.filename,
+            mimeType: attachment.mimeType,
+            size: attachment.size,
+          })
+        }
+
+        if (userMessage) {
+          contentParts.push({ type: 'text', text: userMessage })
+        } else {
+          titleSource = stagedAttachments[0]?.filename ?? fileMentions[0]?.displayName ?? fileMentions[0]?.path ?? ''
+        }
+
+        for (const frame of videoFrames) {
+          contentParts.push({
+            type: 'image',
+            data: frame.data,
+            mediaType: frame.mediaType,
+            source: frame.source,
+            capturedAt: frame.capturedAt,
+          })
+        }
+
+        const middlePaneContext = await submittedContext
+        sendResult = await sendSessionMessage({
+          sessionId: currentRunId,
+          input: {
+            role: 'user',
+            content: contentParts,
+            userMessageContext: userMessageContextFor(middlePaneContext),
+          },
+          config: sendConfig,
+        })
+        analytics.chatMessageSent({
+          voiceInput: pendingVoiceInputRef.current || undefined,
+          voiceOutput: (submitInCall && ttsEnabledRef.current) ? ttsModeRef.current : undefined,
+          searchEnabled: searchEnabled || undefined,
+        })
+      } else {
+        const middlePaneContext = await submittedContext
+        sendResult = await sendSessionMessage({
+          sessionId: currentRunId,
+          input: {
+            role: 'user',
+            content: userMessage,
+            userMessageContext: userMessageContextFor(middlePaneContext),
+          },
+          config: sendConfig,
+        })
+        analytics.chatMessageSent({
+          voiceInput: pendingVoiceInputRef.current || undefined,
+          voiceOutput: (submitInCall && ttsEnabledRef.current) ? ttsModeRef.current : undefined,
+          searchEnabled: searchEnabled || undefined,
+        })
+      }
+
+      // Queued (the latest turn was still running): there is no turn for
+      // this message yet — the pending chip above the composer represents it,
+      // and the real bubble arrives via turn events when it is delivered.
+      // Retract the optimistic bubble so it can't double-render.
+      if (sendResult.queued || isSubmitTabActive()) {
+        setConversation((prev) => prev.filter((item) => item.id !== userMessageId))
+      }
+
+      pendingVoiceInputRef.current = false
+
+      if (isNewRun) {
+        const inferredTitle = inferRunTitleFromMessage(titleSource)
+        setRuns((prev) => {
+          const withoutCurrent = prev.filter((run) => run.id !== currentRunId)
+          const createdAt = newRunCreatedAt ?? new Date().toISOString()
+          return [{
+            id: currentRunId!,
+            title: inferredTitle,
+            createdAt,
+            modifiedAt: createdAt,
+            agentId,
+          }, ...withoutCurrent]
+        })
+      }
+    } catch (error) {
+      sayFailed('Could not send the message', error)
+    }
+  }
+  handlePromptSubmitRef.current = handlePromptSubmit
+
+  // Stop, the queue, permission answers and Composio's continue (app/use-chat-controls.ts).
+  const {
+    handleComposioConnected, handleStop, handleRemoveQueued, handlePullQueued,
+    handlePermissionResponse, handleCodePermissionResponse, handleAskHumanResponse,
+  } = useChatControls({
+    runState, handlePromptSubmitRef,
+    tabs: { activeChatTabId, activeChatTabIdRef, chatIdForTab, chatDraftsRef },
+    voice: { ttsRef, setAssistantCaption },
+  })
+  stopRunRef.current = handleStop
+
+  // No section, file, or task open: the Assistant page.
+  const isFullScreenChat = page === null && !isBrowserOpen
+  // Which chat is active and where each chat shows (app/use-chat-placement.ts).
+  const {
+    dismissBrowserOverlay, activateAssistantTab, switchChatTab, closeChatTabs, closeAssistantChat,
+    bindChatToRun, newChatAt, handleNewChatTab, handleNewChatTabInSidebar, handleRunDeleted, handleCloseBrowser,
+    moveAssistantChat, handleOpenBrowser, handleToggleBrowser, showChatInSidebar, openRunInSidebar, toggleChatSidebar, selectChatAt,
+  } = useChatPlacement({
+    tabs: chatTabsState,
+    run: {
+      loadRun, loadRunRequestIdRef, setRunId, setConversation, setIsStopping,
+    },
+    cancelRecordingIfActive, setPresetMessage, hoverRunIdRef, setHoverRunId,
+    closeAllSections, section, isFullScreenChat, isBrowserOpen, setIsBrowserOpen, setIsRightPaneMaximized,
+  })
+  // The voice and companion code, above, reaches these through refs filled each render.
+  bindChatToRunRef.current = bindChatToRun
+  showChatInSidebarRef.current = showChatInSidebar
+  openRunInSidebarRef.current = openRunInSidebar
+
+  // A code session was selected in the Code view: bind the chat to it — the
+  // conversation IS the assistant chat, no separate chat surface. No local
+  // "already bound" guard here: bindChatToRun dedupes on the live binding,
+  // and a stale guard is exactly how re-selecting a session after opening
+  // another chat used to do nothing (the stuck-binding family).
+  const handleCodeSessionSelected = useCallback((active: ActiveCodeSession | null) => {
+    setActiveCodeSession(active)
+    if (active) {
+      const { id, cwd, agent, codeModeEnabled } = active.session
+      setCodeSessionLocks((prev) => (
+        prev[id]?.cwd === cwd && prev[id]?.agent === agent && prev[id]?.codeModeEnabled === codeModeEnabled
+          ? prev
+          : { ...prev, [id]: { cwd, agent, codeModeEnabled } }
+      ))
+    }
+    const sessionId = active?.session.id ?? null
+    if (!sessionId) return
+    bindChatToRun(sessionId)
+  }, [bindChatToRun])
+
+  // Chat-header doors to the workspace drawer: clicking the open one closes it.
+  const toggleCodePanel = useCallback((panel: CodePanel) => {
+    setCodePanel((prev) => (prev === panel ? null : panel))
+  }, [])
+
+  // Reading-position persistence across pane remounts (view toggles,
+  // dock/full-screen switches, run rebinds) lives inside the conversation
+  // scroll controller now — see lib/chat-scroll.ts (keyed by tab.chatId).
+
+  const { orgs: spacesOrgs, loading: spacesLoading } = useSpacesOrgs()
+  // A chat's session no longer exists on disk (2026-12-08: open tabs live in
+  // localStorage, so they outlive a reset of ~/.rowboat). Unbind every tab and
+  // the companion from it, so the chat is empty instead of showing a load
+  // error, and the next send creates a fresh session rather than failing.
+  const handleSessionMissing = useCallback((rid: string) => {
+    setRuns((prev) => prev.filter((r) => r.id !== rid))
+    if (hoverRunIdRef.current === rid) {
+      hoverRunIdRef.current = null
+      setHoverRunId(null)
+    }
+    setChatTabs((prev) => prev.some((t) => t.runId === rid)
+      ? prev.map((t) => (t.runId === rid ? { ...t, runId: null } : t))
+      : prev)
+    setRunId((current) => (current === rid ? null : current))
+  }, [setChatTabs, setRuns, setRunId])
+
+  useEffect(() => {
+    if (sessionChat.missing || sessionChat.sessionId) handleSessionMissing(sessionChat.sessionId)
+  }, [sessionChat.missing, sessionChat.sessionId, handleSessionMissing])
+  useEffect(() => {
+    if (hoverChat.missing || hoverChat.sessionId) handleSessionMissing(hoverChat.sessionId)
+  }, [hoverChat.missing, hoverChat.sessionId, handleSessionMissing])
+
+  // The companion's "+": a fresh COMPANION conversation for its next
+  // question. The app window's chat is untouched.
+  useEffect(() => {
+    return window.ipc.on('quick-ask:new-chat', () => {
+      setHoverRunId(null)
+    })
+  }, [])
+
+  // Companion-bar chat context: which conversation the companion is bound to
+  // (shown as the companion's destination chip) plus recents for its switcher.
+  // This is the HOVER binding — the app window's chat plays no part in it.
+  useEffect(() => {
+    void window.ipc
+      .invoke('quickAsk:chatContext', {
+        activeRunId: hoverRunId,
+        activeTitle: hoverRunId
+          ? (runs.find((r) => r.id === hoverRunId)?.title || '(Untitled chat)')
+          : null,
+        recent: chatRuns.slice(0, 10).map((r) => ({ id: r.id, title: r.title || '(Untitled chat)' })),
+      })
+      .catch(() => {})
+  }, [hoverRunId, runs, chatRuns])
+
+  // The bar's chip switcher picked a chat: rebind the COMPANION to it. The
+  // app window keeps showing whatever it was showing. The Command Center
+  // sentinel resolves to THE standing operator session (created on first
+  // use) — its frame rides server-side composition pins, so nothing else
+  // here changes.
+  useEffect(() => {
+    return window.ipc.on('quick-ask:select-chat', ({ runId: rid }) => {
+      if (rid === COMMAND_CENTER_CHAT_SENTINEL) {
+        void window.ipc.invoke('home:commandCenter', {})
+          .then(({ sessionId }) => setHoverRunId(sessionId))
+          .catch(() => {})
+        return
+      }
+      setHoverRunId(rid)
+    })
+  }, [])
+
+  // Palette → sidebar submission. Opens the sidebar (if closed), forces a fresh chat tab,
+  // queues the message; the pending-submit effect (below) flushes it once state has settled
+  // so handlePromptSubmit sees the new tab's null runId.
+  const submitFromPalette = useCallback((text: string, mention: CommandPaletteMention | null) => {
+    handleNewChatTabInSidebar()
+    setPendingPaletteSubmit({ text, mention })
+  }, [handleNewChatTabInSidebar])
+
+  // Open the chat sidebar on a fresh tab and pre-fill (not send) a builder prompt.
+  const prefillChat = useCallback((text: string) => {
+    handleNewChatTabInSidebar()
+    setPresetMessage(text)
+  }, [handleNewChatTabInSidebar, setPresetMessage])
+
+  useEffect(() => {
+    if (!pendingPaletteSubmit) return
+    const fileMention: FileMention | undefined = pendingPaletteSubmit.mention
+      ? {
+          kind: 'file',
+          id: `palette-${Date.now()}`,
+          path: pendingPaletteSubmit.mention.path,
+          displayName: pendingPaletteSubmit.mention.displayName,
+          lineNumber: pendingPaletteSubmit.mention.lineNumber,
+        }
+      : undefined
+    void handlePromptSubmitRef.current?.(
+      { text: pendingPaletteSubmit.text, files: [] },
+      fileMention ? [fileMention] : undefined,
+    )
+    setPendingPaletteSubmit(null)
+  }, [pendingPaletteSubmit])
+
+  // Home's composer: where its next send goes, and its code lane (app/use-home-composer.ts).
+  const {
+    homeSelectionRef, homeComposeTarget, setHomeComposeTarget, homeComposerFocusSignal, setHomeComposerFocusSignal,
+    homeComposerPreset, setHomeComposerPreset, homeCodeProjects, homeCodeProject, setHomeCodeProject,
+    homeCodeIsolation, setHomeCodeIsolation, homeDefaultProjectId, composeTodoOnHome, handleHomeComposerSubmit,
+  } = useHomeComposer({ handleNewChatTabInSidebar, handlePromptSubmitRef, tabs: chatTabsState })
+  handleHomeComposerSubmitRef.current = handleHomeComposerSubmit
+
+  // Listener for "Edit with Copilot" events from the live-note panel.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const ev = e as CustomEvent<{
+        filePath?: string
+      }>
+      const filePath = ev.detail?.filePath
+      if (!filePath) return
+      const displayName = filePath.split('/').pop() ?? filePath
+      submitFromPalette(
+        `Let's tweak the live note objective in this note. Please load the \`live-note\` skill first, then ask me what I want to change.`,
+        { path: filePath, displayName },
+      )
+    }
+    window.addEventListener('rowboat:open-copilot-edit-live-note', handler as EventListener)
+    return () => window.removeEventListener('rowboat:open-copilot-edit-live-note', handler as EventListener)
+  }, [submitFromPalette])
+
+  // Listener for the toolbar "Live note" button — opens the panel for a path.
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const ev = e as CustomEvent<{ filePath?: string }>
+      const filePath = ev.detail?.filePath
+      if (!filePath) return
+      setLiveNotePanelPath(filePath)
+    }
+    window.addEventListener('rowboat:open-live-note-panel', handler as EventListener)
+    return () => window.removeEventListener('rowboat:open-live-note-panel', handler as EventListener)
+  }, [])
+
+  // Auto-close the live-note panel when the active note changes — the panel is
+  // bound to a specific path, so switching notes invalidates it.
+  useEffect(() => {
+    if (liveNotePanelPath && liveNotePanelPath === selectedPath) {
+      setLiveNotePanelPath(null)
+    }
+  }, [selectedPath, liveNotePanelPath])
+
+  // Listener for prompt-block "Run" events
+  // (dispatched by apps/renderer/src/extensions/prompt-block.tsx)
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const ev = e as CustomEvent<{
+        instruction?: string
+        filePath?: string
+        label?: string
+      }>
+      const instruction = ev.detail?.instruction
+      const filePath = ev.detail?.filePath
+      if (!instruction) return
+      const mention = filePath
+        ? { path: filePath, displayName: filePath.split('/').pop() ?? filePath }
+        : null
+      submitFromPalette(instruction, mention)
+    }
+    window.addEventListener('rowboat:open-copilot-prompt', handler as EventListener)
+    return () => window.removeEventListener('rowboat:open-copilot-prompt', handler as EventListener)
+  }, [submitFromPalette])
+
+  const toggleRightPaneMaximize = useCallback(() => {
+    setIsRightPaneMaximized(prev => {
+      if (!prev) {
+        // About to collapse the middle pane: capture its real width now, while it's
+        // still laid out, so the collapse can animate from a binding px value.
+        const px = document.querySelector('[data-slot="sidebar-inset"]')?.getBoundingClientRect().width
+        setInsetCollapseFromPx(px && px > 0 ? px : null)
+      }
+      return !prev
+    })
+  }, [])
+
+  // How the app moves: view state, history, entry points, deep links (app/use-navigation.ts).
+  const navigation = useNavigation({
+    view, runId, isBrowserOpen, spacesOrgs, spacesLoading, cancelRecordingIfActive, saveTabMarkdown,
+    chat: { dismissBrowserOverlay, bindChatToRun, placeAssistantChat, assistantLayout, activateAssistantTab, newChatAt, dispatchAssistantLayout, chatTabsRef },
+  })
+  const {
+    currentViewState, currentViewTitle, navigateToView, navigateToViewRef, navigateBack, navigateForward,
+    canNavigateBack, canNavigateForward, navigateToFile, switchFileTab, closeFileTabs, openNoteFromEmail,
+    openAssistantRun, openAssistant, openProjects, openEmailView, openBgTasksView, openAppsView, openAppsGrid,
+    openSpace, openBrowse, openActivity, openAgents, openChart, openSpaces, openMeetingsView, openCodeView,
+    appMode, selectAppMode,
+  } = navigation
+
+  // Spaces owns ⌘B for its own rail (SpacesView); here it is Local's sidebar.
+  useSidebarShortcut(appMode === 'local', toggleLocalSidebar)
+  // In Spaces the title bar's ‹ › get the history menu beside them (2026-12-11, Slack's group).
+  const spacesHistoryOrg = appMode === 'spaces' && spaceSelection ? spacesOrgs.find((o) => o.id === spaceSelection.orgId && !o.error) : undefined
+  const spacesHistoryMenu = spacesHistoryOrg ? (
+    <SpacesHistoryMenu
+      org={spacesHistoryOrg}
+      size="lg"
+      current={spaceSelection?.spaceId ? { spaceId: spaceSelection.spaceId, rail: railSelection } : undefined}
+      onOpen={(spaceId, rail) => openSpace(spacesHistoryOrg.id, spaceId, rail)}
+    />
+  ) : null
+
+  // "Updated to vX.Y.Z" card on the first launch after an update. Main
+  // compares its persisted version stamp against the running version and
+  // hands out `updatedFrom` exactly once, so reloads don't re-show this.
+  useEffect(() => {
+    void window.ipc.invoke('app:consumeUpdateInfo', null).then(({ version, updatedFrom }) => {
+      if (!updatedFrom) return
+      toast(`Updated to v${version}`, {
+        description: `Rowboat was updated from v${updatedFrom}.`,
+        action: {
+          label: "What's new",
+          onClick: () => window.open(`https://github.com/rowboatlabs/rowboat/releases/tag/v${version}`, '_blank'),
+        },
+        duration: 10000,
+        closeButton: true,
+      })
+    })
+  }, [])
+
+  // Keep the legacy retention gate initialized after removing the startup
+  // popup (2026-09-22, onboarding simplification); controls remain in Settings.
+  useEffect(() => {
+    void window.ipc.invoke('retention:consumeFirstRunNotice', null)
+      .catch(() => { /* settings unavailable — try again next launch */ })
+  }, [])
+
+  // The quick-ask chord failed to register at boot — another app owns it.
+  // Say so (once per launch) with a path to fix it, instead of quick-ask
+  // being silently dead. Deliberately no automatic rebinding: a shortcut
+  // that moves on its own is worse than one that's honestly broken.
+  const [shortcutSettingsOpen, setShortcutSettingsOpen] = useState(false)
+  // Voice-setup nudge for a summon that can't start a session (see
+  // notifyVoiceUnavailableRef). The user is in another app when they press
+  // the chord, so the app window has to come forward to be seen.
+  const [voiceSetupOpen, setVoiceSetupOpen] = useState(false)
+  const notifyVoiceUnavailable = useCallback((reason: 'voice' | 'failed') => {
+    void window.ipc.invoke('app:focusMainWindow', null).catch(() => {})
+    // 'failed' already raised its own permission dialog — don't double up.
+    if (reason === 'failed') return
+    toast('Hover mode needs voice', {
+      description:
+        'Sign in to Rowboat — or add your own Deepgram and ElevenLabs keys — to talk to your Skipper.',
+      duration: 8000,
+      action: { label: 'Open settings', onClick: () => setVoiceSetupOpen(true) },
+    })
+  }, [])
+  notifyVoiceUnavailableRef.current = notifyVoiceUnavailable
+  useEffect(() => {
+    const timer = setTimeout(async () => {
+      try {
+        const s = await window.ipc.invoke('quickAsk:getShortcut', null)
+        if (s.registered) return
+        toast.warning('Hover shortcut unavailable', {
+          description: `${quickAskShortcut.formatShortcut(s.accelerator, isMac)} is in use by another app, so your Skipper can't be summoned right now. Pick a different shortcut in Settings.`,
+          duration: 15000,
+          closeButton: true,
+          action: {
+            label: 'Change shortcut',
+            onClick: () => setShortcutSettingsOpen(true),
+          },
+        })
+      } catch { /* stale preload — channel not there yet */ }
+    }, 2000)
+    return () => clearTimeout(timer)
+  }, [])
+
+  // Report the UI theme to the apps server (spec §7.1): apps read it from
+  // GET /_rowboat/app and get live changes via the SSE theme event.
+  useEffect(() => {
+    const report = () => {
+      const theme = document.documentElement.classList.contains('dark') ? 'dark' as const : 'light' as const
+      void window.ipc.invoke('apps:setTheme', { theme }).catch(() => { /* Best effort: the apps server may be down; apps keep their theme */ })
+    }
+    report()
+    const observer = new MutationObserver(report)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+    return () => observer.disconnect()
+  }, [])
+
+  // Tray menu "Start/Stop meeting notes": same toggle as the Meetings header
+  // button. Also drains a toggle parked while the window was closed/loading
+  // (mirrors the pending deep-link pull above).
+  useEffect(() => {
+    void window.ipc.invoke('app:consumePendingTrayCommand', null).then(({ toggleMeetingNotes }) => {
+      if (toggleMeetingNotes) handleToggleMeetingRef.current?.()
+    })
+    return window.ipc.on('app:toggleMeetingNotes', () => {
+      handleToggleMeetingRef.current?.()
+    })
+  }, [])
+
+  // Triggered by main when the user clicks a calendar-meeting notification.
+  // Reuses the same flow as the in-app "Join meeting & take notes" button.
+  // When `openMeeting` is true, also opens the meeting URL in the system browser.
+  useEffect(() => {
+    return window.ipc.on('app:takeMeetingNotes', ({ event, openMeeting, source }) => {
+      const e = event as {
+        summary?: string
+        start?: { dateTime?: string; date?: string; timeZone?: string }
+        end?: { dateTime?: string; date?: string; timeZone?: string }
+        location?: string
+        htmlLink?: string
+        hangoutLink?: string
+        conferenceData?: { entryPoints?: Array<{ entryPointType?: string; uri?: string }> }
+      }
+      if (!e || typeof e !== 'object') return
+      const conferenceLink = extractConferenceLink(e as Record<string, unknown>)
+      if (openMeeting || conferenceLink) {
+        window.open(conferenceLink, '_blank')
+      } else if (openMeeting) {
+        console.warn('[take-meeting-notes] openMeeting requested but event has no conference link', e)
+      }
+      window.__pendingCalendarEvent = {
+        summary: e.summary,
+        start: e.start,
+        end: e.end,
+        location: e.location,
+        htmlLink: e.htmlLink,
+        conferenceLink,
+        source: source ?? 'calendar-sync',
+      }
+      window.dispatchEvent(new Event('calendar-block:join-meeting'))
+    })
+  }, [])
+
+  const handleBaseSave = useCallback(async (path: string, name: string | null) => {
+    const isDefault = path === BASES_DEFAULT_TAB_PATH
+    const config = baseConfigByPath[path] ?? DEFAULT_BASE_CONFIG
+
+    if (isDefault && name) {
+      // Save as new base file
+      const safeName = name.replace(/[\\/]/g, '-').trim()
+      const newPath = `bases/${safeName}.base`
+      const fileConfig = { ...config, name: safeName }
+      try {
+        await window.ipc.invoke('workspace:writeFile', {
+          path: newPath,
+          data: JSON.stringify(fileConfig, null, 2),
+        })
+        setBaseConfigByPath((prev) => ({ ...prev, [newPath]: fileConfig }))
+        // Refresh tree then navigate to the new file
+        const newTree = await loadDirectory()
+        setTree(newTree)
+        void navigateToView({ type: 'file', path: newPath })
+      } catch (err) {
+        sayFailed('Could not save the base', err)
+      }
+    } else if (!isDefault) {
+      // Save in place
+      try {
+        await window.ipc.invoke('workspace:writeFile', {
+          path,
+          data: JSON.stringify(config, null, 2),
+        })
+      } catch (err) {
+        sayFailed('Could not save the base', err)
+      }
+    }
+  }, [baseConfigByPath, loadDirectory, navigateToView, setBaseConfigByPath, setTree])
+
+  // The assistant opening notes, views, items and apps, and new decks and spreadsheets (app/use-assistant-navigation.ts).
+  const { externalBaseSearch, setExternalBaseSearch } = useAssistantNavigation({
+    view, navigation, editor, sessionChat, runId, inCallRef, setCallMinimized, bgTaskSummaries,
+  })
+
+  // Keyboard shortcut: Ctrl+L to toggle main chat view
+  // The call button on a chat means "float THIS chat": it reads as End call
+  // only on the chat the live call is actually bound to; on any other chat
+  // it stays a call button that re-points the live call (see handleStartCall).
+  const callOnActiveChat = inCall
+    && hoverRunId != null
+    && chatTabs.find((t) => t.id === activeChatTabId)?.runId === hoverRunId
+
+  useShortcut('toggleChat', () => toggleChatSidebar())
+
+  // Keyboard shortcut: Cmd+K / Ctrl+K toggles the palette (navigation and
+  // search, Spotlight-style). While Spaces is on screen ⌘K is Spaces' own
+  // search bar instead (2026-12-10), which claims it in the capture phase.
+  useShortcut('search', () => setIsSearchOpen((open) => !open))
+
+  // Keyboard shortcut: Cmd+N / Ctrl+N opens a new chat tab.
+  useShortcut('newChat', () => handleNewChatTab())
+
+  // Load workspace root on mount
+  useEffect(() => {
+    window.ipc.invoke('workspace:getRoot', null).then(result => {
+      setWorkspaceRoot(result.root)
+    })
+  }, [])
+
+  // Check onboarding status on mount
+  useEffect(() => {
+    async function checkOnboarding() {
+      try {
+        const result = await window.ipc.invoke('onboarding:getStatus', null)
+        setShowOnboarding(result.showOnboarding)
+      } catch (err) {
+        console.error('Failed to check onboarding status:', err)
+      }
+    }
+    checkOnboarding()
+  }, [])
+
+  // Handler for onboarding completion: it ends in Spaces (2026-11-06), in
+  // the space it may have just created.
+  const handleOnboardingComplete = useCallback(async () => {
+    try {
+      await window.ipc.invoke('onboarding:markComplete', null)
+    } catch (err) {
+      // Best effort: onboarding shows again on the next launch, nothing is lost.
+      console.error('Failed to mark onboarding complete:', err)
+    }
+    analytics.onboardingCompleted()
+    setShowOnboarding(false)
+    if (SPACES_ENABLED) void openSpaces()
+  }, [openSpaces])
+
+  // What the Brain's menus and the tree do, wiki links, and showing a new note (app/use-knowledge-actions.ts).
+  const {
+    toggleExpand, knowledgeActions, handleVoiceNoteCreated, wikiLinkConfig,
+    googleDocPickerOpen, setGoogleDocPickerOpen, googleDocPickerTargetFolder,
+    newPresentationOpen, setNewPresentationOpen, newPresentationTargetFolder,
+  } = useKnowledgeActions({
+    knowledgeTree, editor, selectedPath, selectedPathRef, setSelectedPath,
+    navigateToFile, navigateToView, openProjects, isFullScreenChat, setIsRightPaneMaximized, workspaceRoot,
+  })
+
+  // Settings opened from the application menu (Settings… / Keyboard
+  // Shortcuts…) — its own dialog instance so the menu can deep-link any tab.
+  const [menuSettings, setMenuSettings] = useState<{ open: boolean; tab: ConfigTab }>({ open: false, tab: 'account' })
+
+  // Native application-menu commands (apps/main/src/menu.ts). The dispatcher
+  // lives in a ref refreshed every render so the one-time IPC subscription
+  // below always routes into the current handlers — same pattern as
+  // navigateToViewRef above. Each command reuses the exact code path of the
+  // in-app control it mirrors.
+  const menuCommandRef = useRef<(cmd: ipc.IPCChannels['menu:command']['req']) => void>(() => {})
+  useEffect(() => {
+    menuCommandRef.current = (cmd) => {
+      switch (cmd.command) {
+        case 'new-chat':
+          handleNewChatTab()
+          break
+        case 'new-note':
+          void knowledgeActions.createNote()
+          break
+        case 'new-presentation':
+          knowledgeActions.createPresentation()
+          break
+        case 'undo':
+        case 'redo': {
+          // Mirrors the ⌘Z keydown routing above: the open markdown editor's
+          // history when it applies, the focused input's native undo otherwise.
+          const active = document.activeElement
+          const inTipTap = active instanceof HTMLElement && Boolean(active.closest('.tiptap-editor'))
+          const inOtherTextInput = (
+            active instanceof HTMLInputElement
+            || active instanceof HTMLTextAreaElement
+            || (active instanceof HTMLElement && active.isContentEditable)
+          ) && !inTipTap
+          const handlers = fileHistoryHandlersRef.current
+          if (!inOtherTextInput && selectedPath?.endsWith('.md') && handlers) {
+            if (cmd.command === 'undo') handlers.undo()
+            else handlers.redo()
+          } else {
+            document.execCommand(cmd.command)
+          }
+          break
+        }
+        case 'open-search':
+          setIsSearchOpen(true)
+          break
+        case 'toggle-browser':
+          handleToggleBrowser()
+          break
+        case 'toggle-full-screen-chat':
+          toggleChatSidebar()
+          break
+        case 'go-back':
+          void navigateBack()
+          break
+        case 'go-forward':
+          void navigateForward()
+          break
+        case 'open-settings':
+          setMenuSettings({ open: true, tab: cmd.tab ?? 'account' })
+          break
+        case 'open-about':
+          setAboutOpen(true)
+          break
+        case 'export-note': {
+          const path = selectedPath
+          if (!path || !path.endsWith('.md')) {
+            toast('Open a note to export it')
+            break
+          }
+          const markdown = editorContentByPath[path]
+            ?? (editorPathRef.current === path ? editorContent : '')
+          void window.ipc.invoke('export:note', { markdown, format: cmd.format, title: getBaseName(path) })
+            .then(() => analytics.noteExported(cmd.format))
+            .catch((err) => { console.error('Export failed:', err) })
+          break
+        }
+      }
+    }
+  })
+  useEffect(() => {
+    return window.ipc.on('menu:command', (cmd) => menuCommandRef.current(cmd))
+  }, [])
+
+  // The ⌘K palette's destinations, routed through the same entry points the
+  // sidebar, the Go menu, and the tour use — every route records history and
+  // honours the section gates. Same ref idiom as menuCommandRef: the palette
+  // holds one stable callback, the dispatcher sees the current handlers.
+  const paletteNavigateRef = useRef<(dest: PaletteDestination) => void>(() => {})
+  useEffect(() => {
+    paletteNavigateRef.current = (dest) => {
+      switch (dest.kind) {
+        case 'section':
+          switch (dest.section) {
+            case 'home': void navigateToView({ type: 'home' }); break
+            case 'spaces': void openSpaces(); break
+            case 'email': openEmailView(); break
+            case 'code': openCodeView(); break
+            case 'meetings': openMeetingsView(); break
+            case 'brain': knowledgeActions.openKnowledgeView(); break
+            case 'apps': openAppsGrid(); break
+            case 'bg-tasks': openBgTasksView(); break
+            case 'projects': knowledgeActions.openWorkspaceAt(); break
+            case 'chat-history': void navigateToView({ type: 'chat-history' }); break
+            case 'live-notes': void navigateToView({ type: 'live-notes' }); break
+            case 'graph': void navigateToView({ type: 'graph' }); break
+            case 'settings': setMenuSettings({ open: true, tab: 'account' }); break
+          }
+          break
+        case 'space':
+          void navigateToView({
+            type: 'spaces',
+            orgId: dest.orgId,
+            spaceId: dest.spaceId,
+            rail: dest.rail ?? { kind: 'general' },
+            ...(dest.messageId ? { messageId: dest.messageId } : {}),
+          })
+          break
+        case 'activity':
+          openActivity(dest.orgId)
+          break
+        case 'person':
+          // No DM with this person yet: the org creates it on first use (as
+          // the New DM dialog does), the listing learns it, then it opens.
+          void window.ipc.invoke('spaces:openDirect', { orgId: dest.orgId, memberId: dest.memberId })
+            .then(async ({ space }) => {
+              await refreshSpacesOrgs()
+              openSpace(dest.orgId, space.id)
+            })
+            .catch((err) => toast.error(err instanceof Error ? err.message : String(err)))
+          break
+        case 'chat':
+          openAssistantRun(dest.sessionId)
+          break
+        case 'code-session':
+          // The Code section, focused on this session (as Home's code strips do).
+          setCodeFocusSessionId(dest.sessionId)
+          void navigateToView({ type: 'code' })
+          break
+        case 'note':
+          navigateToFile(dest.path)
+          break
+      }
+    }
+  })
+  const handlePaletteNavigate = useCallback((dest: PaletteDestination) => paletteNavigateRef.current(dest), [])
+  // Brain notes for the palette's Notes scope and its "jump to a note" rows,
+  // off the same tree the Brain view renders.
+  const paletteNotes = React.useMemo(() => brainNotes(tree), [tree])
+
+  // Drives the mascot product tour through the app's main sections
+  const handleTourNavigate = useCallback((target: TourNavTarget) => {
+    switch (target) {
+      case 'assistant': { openAssistant(); break }
+      case 'spaces':
+        void openSpaces()
+        break
+      case 'home':
+        void navigateToView({ type: 'home' })
+        break
+      case 'email':
+        openEmailView()
+        break
+      case 'meetings':
+        openMeetingsView()
+        break
+      case 'code':
+        openCodeView()
+        break
+      case 'knowledge':
+        knowledgeActions.openKnowledgeView()
+        break
+      case 'agents':
+        openBgTasksView()
+        break
+      case 'apps':
+        openAppsGrid()
+        break
+      case 'workspaces':
+        knowledgeActions.openWorkspaceAt()
+        break
+    }
+  }, [openAssistant, openSpaces, navigateToView, openEmailView, openMeetingsView, openCodeView, knowledgeActions, openBgTasksView, openAppsGrid])
+
+  const meetings = useMeetingRecording({ meetingTranscription, handleVoiceNoteCreated })
+  const { meetingSummarizing, showMeetingPermissions, setShowMeetingPermissions, recordingMeetingSource, checkingPermission,
+    handleCheckPermissionAndRetry, handleOpenScreenRecordingSettings, handleToggleMeeting } = meetings
+  handleToggleMeetingRef.current = handleToggleMeeting
+
+  // Email block: draft with assistant
+  useEffect(() => {
+    const handler = () => {
+      const pending = window.__pendingEmailDraft
+      if (pending) {
+        setPresetMessage(pending.prompt)
+        showChatInSidebarRef.current?.(activeChatTabIdRef.current)
+        window.__pendingEmailDraft = undefined
+      }
+    }
+    window.addEventListener('email-block:draft-with-assistant', handler)
+    return () => window.removeEventListener('email-block:draft-with-assistant', handler)
+  }, [activeChatTabIdRef, setPresetMessage])
+
+  // Meeting prep: create a person note for an unmatched attendee via Copilot.
+  useEffect(() => {
+    const handler = () => {
+      const pending = window.__pendingMeetingPrepCreate
+      if (pending) {
+        setPresetMessage(pending.prompt)
+        showChatInSidebarRef.current?.(activeChatTabIdRef.current)
+        window.__pendingMeetingPrepCreate = undefined
+      }
+    }
+    window.addEventListener('meeting-prep:create-note', handler)
+    return () => window.removeEventListener('meeting-prep:create-note', handler)
+  }, [activeChatTabIdRef, setPresetMessage])
+
+  const isGraphOpen = section === 'graph'
+  const isBrainGraphOpen = section === 'knowledge' && knowledgeViewMode === 'graph'
+
+  const { graphData, graphStatus, graphError } = useGraphData({ isGraphOpen, isBrainGraphOpen, knowledgeFilePaths, knowledgeFilePathsKey })
+
+  // The active chat's view state, backed by the sessions hook. Until the
+  // session loads it shows the first message's bubble, or the load error.
+  const activeChatTabState = React.useMemo<ChatTabViewState>(() => (
+    sessionChat.sessionId === runId && sessionChat.chatState
+      ? { runId, ...sessionChat.chatState }
+      : {
+          runId,
+          sessionUsage: {},
+          conversation: sessionLoadErrorItems.length > 0 ? sessionLoadErrorItems : conversation,
+          currentAssistantMessage: '',
+          ...NO_PENDING_REQUESTS,
+        }
+  ), [
+    runId,
+    sessionChat.sessionId,
+    sessionChat.chatState,
+    sessionLoadErrorItems,
+    conversation,
+  ])
+  const chatTabStatesForRender = React.useMemo(() => ({
+    ...chatViewStateByTab,
+    [activeChatTabId]: activeChatTabState,
+  }), [chatViewStateByTab, activeChatTabId, activeChatTabState])
+  const selectedTask = selectedBackgroundTask
+    ? backgroundTasks.find(t => t.name === selectedBackgroundTask)
+    : null
+  const isRightPaneContext = Boolean((page && page.kind !== 'task') || isBrowserOpen)
+  // Code mode with a session selected: the chat is the main surface — the
+  // middle pane is just the session rail and the chat fills the rest, with
+  // the workspace drawer at its edge. Before a session is picked the empty
+  // state owns the pane and the chat stays out of the way.
+  const isCodePaneActive = section === 'code' && !isBrowserOpen
+  const codeChatMain = isCodePaneActive && activeCodeSession !== null
+  const chatPaneOpen = isCodePaneActive ? codeChatMain : !!assistantLayout.sidebar && assistantLayout.sidebarVisible
+  // The document pane shares the window with a docked chat (not maximized
+  // over it, not floating above it). The editor reads this to step its
+  // headings down so they sit level with chat prose.
+  const isSplitPane = chatPaneOpen && !isRightPaneMaximized
+  const isRightPaneOnlyMode = isRightPaneContext && chatPaneOpen && isRightPaneMaximized
+  const shouldCollapseLeftPane = isRightPaneOnlyMode
+  const nonChatPaneStyle = React.useMemo<React.CSSProperties>(() => {
+    const style: React.CSSProperties = { maxWidth: insetMaxWidth }
+    // A rail-only pane must size to the rail, overriding SidebarInset's w-full.
+    if (!isCodePaneActive) return style
+    if (!isRightPaneContext && !chatPaneOpen || isRightPaneMaximized) return style
+    if (codeChatMain) {
+      return { ...style, width: codeRailWidth, flex: '0 0 auto' }
+    }
+    if (chatPaneSize === 'chat-equal') {
+      return { ...style, width: 0, flex: '1 1 0' }
+    }
+    if (chatPaneSize === 'chat-bigger') {
+      return { ...style, width: DEFAULT_CHAT_PANE_WIDTH, flex: '0 0 auto' }
+    }
+    return style
+  }, [ chatPaneSize, codeChatMain, codeRailWidth, chatPaneOpen, insetMaxWidth, isRightPaneContext, isRightPaneMaximized, isCodePaneActive])
+  // Collapsing: pin max-width to the snapshot px (no transition) for one frame so it's
+  // binding immediately (no flex jump), then animate to 0. Expanding goes back to 100%
+  // — its non-binding range lands at the end of the range, where it isn't visible.
+  useLayoutEffect(() => {
+    if (!shouldCollapseLeftPane) {
+      setInsetAnimateMaxWidth(true)
+      setInsetMaxWidth('100%')
+      return
+    }
+    if (insetCollapseFromPx == null) {
+      setInsetMaxWidth('0px')
+      return
+    }
+    setInsetAnimateMaxWidth(false)
+    setInsetMaxWidth(`${insetCollapseFromPx}px`)
+    const id = requestAnimationFrame(() => {
+      setInsetAnimateMaxWidth(true)
+      setInsetMaxWidth('0px')
+    })
+    return () => cancelAnimationFrame(id)
+  }, [shouldCollapseLeftPane, insetCollapseFromPx])
+  // What the middle pane shows right now — same precedence the old view
+  // ternary had. Keep-alive sections stay mounted (hidden) once visited.
+  const activeMiddle: MiddleView =
+    isBrowserOpen ? 'browser'
+    : page?.kind === 'section' ? page.section
+    : page?.kind === 'file' ? (isBaseFilePath(page.path) ? 'bases' : 'file')
+    : selectedTask ? 'task'
+    : 'chat'
+  const keepAliveSection = activeMiddle
+  const [visitedSections, setVisitedSections] = useState<ReadonlySet<MiddleView>>(() => new Set())
+  useEffect(() => {
+    if (!KEEP_ALIVE_SECTIONS.has(keepAliveSection)) return
+    setVisitedSections((prev) => {
+      if (prev.has(keepAliveSection)) return prev
+      const next = new Set(prev)
+      next.add(keepAliveSection)
+      return next
+    })
+  }, [keepAliveSection])
+  /** Mounted = visited at least once (or showing now); visible = showing now. */
+  const sectionMounted = (key: MiddleView) => activeMiddle === key || visitedSections.has(key)
+
+  // Everything the left navigation needs, shared by its two forms: the
+  // expanded panel sidebar and the collapsed floating dock.
+  const sidebarNavProps = {
+    tree,
+    knowledgeActions,
+    bgTaskSummaries,
+    activeNav: (
+      isBrowserOpen ? null
+      : section ? SECTIONS[section].nav
+      : selectedPath?.startsWith('knowledge/') ? 'knowledge'
+      // Full-screen chat (no section, file, or task open) is the Assistant's
+      // own surface — it carries the dock dot and the switcher's MRU rank.
+      : isFullScreenChat ? 'assistant'
+      : null
+    ) as NavKey | null,
+    onOpenMeetings: openMeetingsView,
+    onOpenCode: openCodeView,
+    onOpenBgTasks: () => { setBgTaskInitialSlug(null); setBgTaskSlugVersion((v) => v + 1); openBgTasksView() },
+    onOpenApps: openAppsGrid,
+    onOpenApp: (folder: string) => { setAppInitialId(folder); setAppIdVersion((v) => v + 1); openAppsView() },
+    recentRuns: chatRuns,
+    onOpenRun: openAssistantRun,
+    onOpenAssistant: openAssistant,
+    onOpenSearch: () => setIsSearchOpen(true),
+    onRenameRun: (rid: string, title: string) => {
+      void window.ipc.invoke('sessions:setTitle', { sessionId: rid, title })
+        .then(() => setRuns((prev) => prev.map((r) => (r.id === rid ? { ...r, title } : r))))
+        .catch(failed('Could not rename the chat'))
+    },
+    onDeleteRun: (rid: string) => {
+      void window.ipc.invoke('sessions:delete', { sessionId: rid })
+        .then(() => handleRunDeleted(rid))
+        .catch(failed('Could not delete the chat'))
+    },
+    onOpenChatHistory: () => void navigateToView({ type: 'chat-history' }),
+    onOpenEmail: (threadId?: string) => openEmailView(threadId),
+    onOpenHome: () => void navigateToView({ type: 'home' }),
+    onNewChat: handleNewChatTab,
+    // The tour is off for now (2026-11-06): it walks the sidebar, which Spaces replaced as the landing.
+    ...(TOUR_ENABLED ? { onStartTour: () => setTourActive(true) } : {}),
+    meetingRecordingState: meetingTranscription.state,
+    recordingMeetingSource,
+    onToggleMeetingRecording: () => { void handleToggleMeeting() },
+  }
+  return (
+    <OpenBrowserContext.Provider value={handleOpenBrowser}>
+    <TooltipProvider delayDuration={0}>
+      <SidebarSectionProvider defaultSection="tasks" onSectionChange={(section) => {
+        if (section === 'knowledge' && isFullScreenChat) {
+          void navigateToView({ type: 'file', path: BASES_DEFAULT_TAB_PATH })
+        }
+      }}>
+        <div className="rowboat-shell flex h-svh w-full overflow-hidden" data-app-mode={appMode}>
+          {/* Left navigation (2026-11-06): Local shows the panel sidebar,
+              always open; in Spaces the space's own sidebar (SpacesView) is
+              the one sidebar — the thin Rowboat rail beside it went on
+              2026-11-09, its logo and account folded into that sidebar. */}
+          <SidebarProvider
+            open={appMode === 'local' && localSidebarOpen}
+            onOpenChange={() => {}}
+          >
+            {/* Kept mounted in Spaces, closed off-canvas, so its state survives. */}
+            <SidebarContentPanel
+              {...sidebarNavProps}
+              onSelectFile={toggleExpand}
+              onOpenAgent={(slug) => { setBgTaskInitialSlug(slug); setBgTaskSlugVersion((v) => v + 1); openBgTasksView() }}
+              onVoiceNoteCreated={handleVoiceNoteCreated}
+            />
+            {/* Only the ⌥/⌃+Tab switcher; the collapsed tray it also draws
+                is gone with the collapse toggle. */}
+            <DockSidebar
+              {...sidebarNavProps}
+              onOpenSpace={openSpace}
+              onOpenActivity={openActivity}
+              onOpenSpaces={() => { void openSpaces() }}
+              activeSpace={spaceSelection}
+              switcherOnly
+            />
+            <SidebarInset
+              className={cn(
+                "min-h-0 min-w-0",
+                "overflow-hidden!",
+                (isCodePaneActive && isChatPaneInMiddle) && "order-3",
+                insetAnimateMaxWidth && "transition-[max-width] duration-200 ease-linear",
+                shouldCollapseLeftPane && "pointer-events-none select-none"
+              )}
+              style={nonChatPaneStyle}
+              data-split-pane={isSplitPane ? '' : undefined}
+              aria-hidden={shouldCollapseLeftPane}
+              onMouseDownCapture={() => setActiveShortcutPane('left')}
+              onFocusCapture={() => setActiveShortcutPane('left')}
+            >
+              {/* Header - also serves as titlebar drag region */}
+              <ContentHeader
+                onNavigateBack={() => { void navigateBack() }}
+                onNavigateForward={() => { void navigateForward() }}
+                canNavigateBack={canNavigateBack}
+                canNavigateForward={canNavigateForward}
+                collapsedLeftPaddingPx={collapsedLeftPaddingPx}
+                navExtra={spacesHistoryMenu}
+              >
+                <ViewHeader {...{ isFullScreenChat, setAssistantHeaderHost, currentViewState, currentViewTitle, selectedPath, openFilePaths, switchFileTab, closeFileTabs, isSaving, lastSaved, versionHistoryPath, setVersionHistoryPath, setViewingHistoricalVersion, section, isBrowserOpen, handleNewChatTab, assistantLayout, toggleChatSidebar }} />
+              </ContentHeader>
+
+              <div className="contents">
+              <div className="contents">
+{/* Middle pane. Section views wrapped in <Activity> stay
+                  mounted once visited — hidden = state+DOM kept, effects
+                  paused — so section switches are instant. The other branches
+                  mount/unmount exactly as before. */}
+              {activeMiddle === 'browser' && (
+                <BrowserPane
+                  onClose={handleCloseBrowser}
+                  forceHidden={isSearchOpen || showMeetingPermissions}
+                />
+              )}
+              {sectionMounted('home') && (
+                <KeepAliveSection visible={activeMiddle === 'home'}>
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                    <TodoView
+                      composer={
+                        <div className="flex flex-col gap-1.5">
+                          {homeComposeTarget?.kind === 'todo' && homeCodeProjects.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 px-1">
+                              <span className="text-xs font-medium text-muted-foreground">Code lane:</span>
+                              {homeCodeProjects.slice(0, 6).map((p) => (
+                                <Button
+                                  key={p.id}
+                                  type="button"
+                                  variant="outline"
+                                  size="xs"
+                                  tooltip={p.path}
+                                  onClick={() => setHomeCodeProject((cur) => (cur?.id === p.id ? null : p))}
+                                  aria-pressed={homeCodeProject?.id === p.id}
+                                >
+                                  {p.name}
+                                  {/* Same-named repos elsewhere on disk — show where this one lives. */}
+                                  {homeCodeProjects.some((o) => o.id !== p.id && o.name === p.name) && (
+                                    <span className="ml-1 opacity-60">{compactPath(parentPath(p.path), 20)}</span>
+                                  )}
+                                  {p.id === homeDefaultProjectId && <span className="ml-1 opacity-60">· default</span>}
+                                </Button>
+                              ))}
+                              {homeCodeProject && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="xs"
+                                  onClick={() => setHomeCodeIsolation((v) => (v === 'worktree' ? 'in-repo' : 'worktree'))}
+                                  tooltip="Where the agent works: an isolated worktree branch (parallel-safe, reviewed before merge), or directly in the repo"
+                                >
+                                  {homeCodeIsolation}
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                          <ChatInputWithMentions
+                          knowledgeFiles={mentionableFiles}
+                          recentFiles={recentWikiFiles}
+                          visibleFiles={visibleKnowledgeFiles}
+                          onSubmit={handleHomeComposerSubmit}
+                          isProcessing={false}
+                          runId={null}
+                          presetMessage={homeComposerPreset}
+                          onPresetMessageConsumed={() => setHomeComposerPreset(undefined)}
+                          onSelectionChange={(selection) => { homeSelectionRef.current = selection }}
+                          workDir={null}
+                          focusSignal={homeComposerFocusSignal}
+                          contextChip={homeComposeTarget ? {
+                            label: homeComposeTarget.kind === 'sub'
+                              ? `Step of: ${homeComposeTarget.parentText.slice(0, 40)}`
+                              : homeComposeTarget.kind === 'comment'
+                                ? `Reply: ${homeComposeTarget.itemText.slice(0, 40)}`
+                                : homeComposeTarget.kind === 'chatReply'
+                                  ? `Reply: ${homeComposeTarget.title.slice(0, 40)}`
+                                  : 'To-do',
+                            icon: homeComposeTarget.kind === 'comment' || homeComposeTarget.kind === 'chatReply' ? 'reply' : 'todo',
+                            quote: homeComposeTarget.kind === 'comment' || homeComposeTarget.kind === 'chatReply'
+                              ? homeComposeTarget.quote
+                              : undefined,
+                            onDismiss: () => setHomeComposeTarget(null),
+                          } : undefined}
+                          placeholder={homeComposeTarget
+                            ? (homeComposeTarget.kind === 'sub'
+                                ? 'Add a step… @rowboat hands it off'
+                                : homeComposeTarget.kind === 'comment'
+                                  ? 'Tell @rowboat what to change…'
+                                  : homeComposeTarget.kind === 'chatReply'
+                                    ? 'Reply…'
+                                    : 'Add a to-do… @rowboat hands it off')
+                            : 'Ask anything — starts a new chat'}
+                          isRecording={isRecording && voiceOwner === HOME_VOICE_HOLDER}
+                          recordingText={voiceOwner === HOME_VOICE_HOLDER ? voice.interimText : undefined}
+                          recordingState={voiceOwner === HOME_VOICE_HOLDER
+                            ? (voice.state === 'submitting' ? 'stopping' : voice.state === 'connecting' ? 'connecting' : 'listening')
+                            : undefined}
+                          audioLevelsRef={voice.audioLevelsRef}
+                          onStartRecording={() => handleStartRecording(HOME_VOICE_HOLDER)}
+                          onSubmitRecording={handleSubmitRecording}
+                          onCancelRecording={handleCancelRecording}
+                          voiceAvailable={voiceAvailable}
+                          inCall={inCall}
+                          callOnThisChat={callOnActiveChat}
+                          onStartCall={handleStartCall}
+                          onEndCall={endCall}
+                          callAvailable={voiceAvailable && ttsAvailable}
+                          />
+                        </div>
+                      }
+                      onComposeTodo={composeTodoOnHome}
+                      composeTarget={homeComposeTarget}
+                      getRunModel={() => homeSelectionRef.current ?? undefined}
+                      onFocusComposer={() => setHomeComposerFocusSignal((n) => n + 1)}
+                      onOpenNote={(path) => navigateToFile(path)}
+                      // The item's session in the sidebar, not the full page.
+                      onOpenInChat={openRunInSidebar}
+                      onOpenCodeSession={(sessionId) => {
+                        // A code strip's door: the Code section (diffs,
+                        // terminal, worktree), focused on this session.
+                        setCodeFocusSessionId(sessionId)
+                        void navigateToView({ type: 'code' })
+                      }}
+                      attendedSessionId={inCall ? hoverRunId : null}
+                    />
+                </div>
+                </KeepAliveSection>
+              )}
+              {activeMiddle === 'suggested-topics' && (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <SuggestedTopicsView
+                    onExploreTopic={(topic) => {
+                      const prompt = buildSuggestedTopicExplorePrompt(topic)
+                      submitFromPalette(prompt, null)
+                    }}
+                  />
+                </div>
+              )}
+              {sectionMounted('meetings') && (
+                <KeepAliveSection visible={activeMiddle === 'meetings'}>
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <MeetingsView
+                    onOpenNote={(path) => navigateToFile(path)}
+                    onTakeMeetingNotes={() => { void handleToggleMeeting() }}
+                    meetingState={meetingTranscription.state}
+                    meetingSummarizing={meetingSummarizing}
+                  />
+                </div>
+                </KeepAliveSection>
+              )}
+              {sectionMounted('code') && (
+                <KeepAliveSection visible={activeMiddle === 'code'}>
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <CodeView
+                    onSessionSelected={handleCodeSessionSelected}
+                    focusSessionId={codeFocusSessionId}
+                    focusProjectPath={codeFocusProjectPath}
+                    onProjectFocusConsumed={() => setCodeFocusProjectPath(null)}
+                    onFocusConsumed={() => setCodeFocusSessionId(null)}
+                    onRailWidthChange={setCodeRailWidth}
+                  />
+                </div>
+                </KeepAliveSection>
+              )}
+              {activeMiddle === 'live-notes' && (
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <LiveNotesView
+                    onOpenNote={(path) => navigateToFile(path)}
+                    onAddNewLiveNote={() => {
+                      submitFromPalette(buildLiveNoteSetupPrompt(), null)
+                    }}
+                  />
+                </div>
+              )}
+              {sectionMounted('bg-tasks') && (
+                <KeepAliveSection visible={activeMiddle === 'bg-tasks'}>
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <BgTasksView
+                    initialSlug={bgTaskInitialSlug}
+                    slugVersion={bgTaskSlugVersion}
+                    onCreateWithCopilot={(description) => {
+                      submitFromPalette(buildBgTaskSetupPrompt(description), null)
+                    }}
+                    onEditWithCopilot={(slug) => {
+                      submitFromPalette(buildBgTaskEditPrompt(slug), null)
+                    }}
+                  />
+                </div>
+                </KeepAliveSection>
+              )}
+              {sectionMounted('apps') && (
+                <KeepAliveSection visible={activeMiddle === 'apps'}>
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <AppsView
+                    initialAppFolder={appInitialId}
+                    initialVersion={appIdVersion}
+                    onNewApp={() => prefillChat('Build me an app that ')}
+                  />
+                </div>
+                </KeepAliveSection>
+              )}
+              {sectionMounted('spaces') && (
+                <KeepAliveSection visible={activeMiddle === 'spaces'}>
+                <SpacesPage {...{ active: activeMiddle === 'spaces', setMenuSettings, spaceSelection, selectSpace, railSelection, setRailSelection, navigateToView, openSpace, openBrowse, openAgents, openChart, openActivity, openAssistantRun }} />
+                </KeepAliveSection>
+              )}
+              {sectionMounted('email') && (
+                <KeepAliveSection visible={activeMiddle === 'email'}>
+                <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  <EmailView initialThreadId={emailInitialThreadId} threadIdVersion={emailThreadIdVersion} initialSearchQuery={emailInitialSearchQuery} searchQueryVersion={emailSearchQueryVersion} onOpenNote={openNoteFromEmail} onOpenAppSearch={() => setIsSearchOpen(true)} />
+                </div>
+                </KeepAliveSection>
+              )}
+              {sectionMounted('knowledge') && (
+                <KeepAliveSection visible={activeMiddle === 'knowledge'}>
+                <KnowledgePage {...{ tree, knowledgeActions, knowledgeViewMode, setKnowledgeViewMode, knowledgeViewFolderPath, graphData, graphStatus, graphError, navigateToFile, navigateToView, baseConfigByPath, handleBaseConfigChange, handleBaseSave, externalBaseSearch, setExternalBaseSearch, setSearchDefaultScope, setIsSearchOpen, handleVoiceNoteCreated }} />
+                </KeepAliveSection>
+              )}
+              {activeMiddle === 'chat-history' && (
+                <ChatHistoryPage {...{ runs, setRuns, loadRuns, runId, openAssistantRun, navigateToView, handleRunDeleted, handleNewChatTab, setSearchDefaultScope, setIsSearchOpen }} />
+              )}
+              {activeMiddle === 'bases' && selectedPath && (
+                <BasesPage {...{ selectedPath, tree, knowledgeActions, navigateToFile, baseConfigByPath, handleBaseConfigChange, handleBaseSave, externalBaseSearch, setExternalBaseSearch }} />
+              )}
+              {activeMiddle === 'graph' && (
+                <GraphPage {...{ graphData, graphStatus, graphError, navigateToFile }} />
+              )}
+              {activeMiddle === 'file' && selectedPath && (
+                <FilePage selectedPath={selectedPath} editor={editor} wikiLinkConfig={wikiLinkConfig} markdownEditorRef={markdownEditorRef}
+                  liveNotePanelPath={liveNotePanelPath} setLiveNotePanelPath={setLiveNotePanelPath} handleDeckSlideChange={handleDeckSlideChange} />
+              )}
+              {activeMiddle === 'task' && selectedTask && (
+                <div className="flex-1 min-h-0 overflow-hidden">
+                  <BackgroundTaskDetail
+                    name={selectedTask.name}
+                    description={selectedTask.description}
+                    schedule={selectedTask.schedule}
+                    enabled={selectedTask.enabled}
+                    status={selectedTask.status}
+                    nextRunAt={selectedTask.nextRunAt}
+                    lastRunAt={selectedTask.lastRunAt}
+                    lastError={selectedTask.lastError}
+                    runCount={selectedTask.runCount}
+                    onToggleEnabled={(enabled) => handleToggleBackgroundTask(selectedTask.name, enabled)}
+                  />
+                </div>
+              )}
+              <div ref={setAssistantPageHost} hidden={activeMiddle !== 'chat' || !assistantLayout.assistant} className={cn('min-h-0 flex-1', activeMiddle === 'chat' && assistantLayout.assistant ? 'flex flex-col' : 'hidden')}
+                onFocusCapture={() => { if (assistantLayout.assistant) { dispatchAssistantLayout({ type: 'focus', id: assistantLayout.assistant }); switchChatTab(assistantLayout.assistant) } }}
+                onPointerDownCapture={() => { if (assistantLayout.assistant) { dispatchAssistantLayout({ type: 'focus', id: assistantLayout.assistant }); switchChatTab(assistantLayout.assistant) } }} />
+              </div>
+              </div>
+            </SidebarInset>
+
+              <AssistantWorkspace
+                layout={assistantLayout} dispatch={dispatchAssistantLayout} pageHost={assistantPageHost} pageHeaderHost={isFullScreenChat ? assistantHeaderHost : null} pageVisible={activeMiddle === 'chat'}
+                legacyPane={isCodePaneActive} workspaceSessionId={activeCodeSession?.session.id ?? null}
+                onMoveChat={moveAssistantChat} onNewChatAt={newChatAt} onSelectChatAt={selectChatAt} onFocusChat={switchChatTab}
+                onHideSidebar={() => dispatchAssistantLayout({ type: 'hide-sidebar' })} onCloseChat={closeAssistantChat}
+                onSubmitForTab={(id, message, mentions, attachments, search, mode, permission) => handlePromptSubmit(message, mentions, attachments, search, mode, permission, id)}
+                voiceOwner={voiceOwner} callChatId={hoverRunId}
+                onStartRecordingForTab={(id) => { switchChatTab(id); handleStartRecording(chatIdForTab(id)) }}
+                onStartCallForTab={(id, preset) => { switchChatTab(id); handleStartCall(preset) }}
+                onSessionMissing={handleSessionMissing}
+                keepMounted placement={chatPanePlacement}
+                paneSize={codeChatMain ? 'chat-bigger' : chatPaneSize}
+                // Flex order of the legacy (Code / Projects) chat pane: after
+                // the SidebarInset, before the assistant sidebar (order-4).
+                // Middle placement in Code swaps it in front of the rail.
+                className={isChatPaneInMiddle ? "order-2" : "order-3"}
+                defaultWidth={DEFAULT_CHAT_PANE_WIDTH}
+                isOpen={chatPaneOpen}
+                isMaximized={isRightPaneMaximized}
+                codeSessionTabs={codeChatMain && activeCodeSession ? <WorkspaceSessionTabs session={activeCodeSession.session} onSelect={setCodeFocusSessionId} /> : undefined}
+                chatTabs={chatTabs}
+                onSwitchChatTab={switchChatTab}
+                onCloseChatTabs={closeChatTabs}
+                activeChatTabId={activeChatTabId}
+                getChatTabTitle={getChatTabTitle}
+                recentRuns={chatRuns}
+                onSelectRun={bindChatToRun}
+                onNewChatTab={handleNewChatTabInSidebar}
+                onOpenChatHistory={() => void navigateToView({ type: 'chat-history' })}
+                // In Code the chat already is the main pane: no "Expand chat".
+                onOpenFullScreen={codeChatMain ? undefined : toggleRightPaneMaximize}
+                onNavigateBack={() => { void navigateBack() }}
+                onNavigateForward={() => { void navigateForward() }}
+                canNavigateBack={canNavigateBack}
+                canNavigateForward={canNavigateForward}
+                conversation={activeChatTabState.conversation}
+                currentAssistantMessage={activeChatTabState.currentAssistantMessage}
+                currentReasoning={activeChatTabState.currentReasoning}
+                sessionUsage={activeChatTabState.sessionUsage}
+                chatTabStates={chatTabStatesForRender}
+                viewportAnchors={chatViewportAnchorByTab}
+                isProcessing={activeIsProcessing}
+                isStopping={isStopping}
+                onStop={handleStop}
+                onSubmit={handlePromptSubmit}
+                queuedForActive={
+                  runId && sessionChat.sessionId === runId ? sessionChat.queued : undefined
+                }
+                onRemoveQueued={handleRemoveQueued}
+                onPullQueued={handlePullQueued}
+                knowledgeFiles={mentionableFiles}
+                recentFiles={recentWikiFiles}
+                visibleFiles={visibleKnowledgeFiles}
+                runId={runId}
+                presetMessage={presetMessage}
+                onPresetMessageConsumed={() => setPresetMessage(undefined)}
+                getInitialDraft={(tabId) => chatDraftsRef.current.get(chatIdForTab(tabId))}
+                onDraftChangeForTab={setChatDraftForTab}
+                onSelectionChangeForTab={(tabId, selection) => {
+                  if (selection) {
+                    selectionByTabRef.current.set(chatIdForTab(tabId), selection)
+                  } else {
+                    selectionByTabRef.current.delete(chatIdForTab(tabId))
+                  }
+                }}
+                getInitialSelection={(tabId) => selectionByTabRef.current.get(chatIdForTab(tabId)) ?? null}
+                restoredSelectionForActive={
+                  runId && sessionChat.sessionId === runId && sessionChat.chatState
+                    ? sessionChat.chatState.lastSelection
+                    : undefined
+                }
+                workDirByTab={workDirByTab}
+                onWorkDirChangeForTab={setTabWorkDir}
+                codeSessionLocks={codeSessionLocks}
+                pinnedToCodeSession={
+                  codeChatMain
+                    && activeCodeSession
+                    ? {
+                        session: activeCodeSession.session,
+                        status: activeCodeSession.status,
+                        panel: codePanel,
+                        onTogglePanel: toggleCodePanel,
+                      }
+                    : null
+                }
+                pendingAskHumanRequests={activeChatTabState.pendingAskHumanRequests}
+                allPermissionRequests={activeChatTabState.allPermissionRequests}
+                permissionResponses={activeChatTabState.permissionResponses}
+                autoPermissionDecisions={activeChatTabState.autoPermissionDecisions}
+                isReasoning={activeIsReasoning}
+                isWaitingOnHuman={activeIsWaitingOnHuman}
+                onPermissionResponse={handlePermissionResponse}
+                onAskHumanResponse={handleAskHumanResponse}
+                onCodePermissionResponse={handleCodePermissionResponse}
+                isToolOpenForTab={isToolOpenForTab}
+                onToolOpenChangeForTab={setToolOpenForTab}
+                onOpenKnowledgeFile={(path) => { navigateToFile(path) }}
+                onOpenFile={(path) => { navigateToFile(path) }}
+                onActivate={() => setActiveShortcutPane('right')}
+                collapsedLeftPaddingPx={collapsedLeftPaddingPx}
+                // Gated on mic ownership: when another composer (Home, a
+                // call) owns the mic, the dock must not mirror the recording.
+                isRecording={isRecording}
+                recordingText={voice.interimText}
+                recordingState={voice.state === 'submitting' ? 'stopping' : voice.state === 'connecting' ? 'connecting' : 'listening'}
+                audioLevelsRef={voice.audioLevelsRef}
+                onStartRecording={() => handleStartRecording(chatIdForTab(activeChatTabIdRef.current))}
+                onSubmitRecording={handleSubmitRecording}
+                onCancelRecording={handleCancelRecording}
+                voiceAvailable={voiceAvailable}
+                inCall={inCall}
+                callOnThisChat={callOnActiveChat}
+                onStartCall={handleStartCall}
+                onEndCall={endCall}
+                callAvailable={voiceAvailable && ttsAvailable}
+                onComposioConnected={handleComposioConnected}
+              />
+            {/* Terminal drawer beside the project chat:
+                terminal — one of the chat header's buttons opens it. */}
+            {codeChatMain && activeCodeSession && activeCodeSession.session.codeModeEnabled !== false && codePanel && (
+              <CodeWorkspaceDrawer
+                key={`${activeCodeSession.session.id}:${activeCodeSession.session.worktree?.baseCommit ?? ''}`}
+                session={activeCodeSession.session}
+                panel={codePanel}
+                onClose={() => setCodePanel(null)}
+                placement={chatPanePlacement}
+                // Same order as the chat pane; later in the DOM, so it lands on
+                // the chat's far side (right of it, or between it and the rail
+                // in middle placement) and its resize handle sits on the seam.
+                className={isChatPaneInMiddle ? "order-2" : "order-3"}
+              />
+            )}
+            {/* Full-screen call: user tile + animated mascot tile. Shown only
+                when the derived surface says so (camera on, no screen share,
+                not minimized) — otherwise the call lives in the floating
+                popout window. */}
+            {callSurface === 'fullscreen' && (
+              <VideoCallView
+                streamRef={video.streamRef}
+                onToggleScreenShare={handleToggleScreenShare}
+                cameraOn={video.cameraOn}
+                onToggleCamera={handleToggleCamera}
+                micMuted={micMuted}
+                onToggleMic={handleToggleMic}
+                practiceMode={practiceMode}
+                onMinimize={() => void handleMinimizeCall()}
+                onInterrupt={handleInterruptAssistant}
+                ttsState={tts.state}
+                getTtsLevel={tts.getLevel}
+                status={videoCallStatus ?? 'idle'}
+                pttStatus={pttStatus}
+                onPttDown={handlePttDown}
+                onPttUp={handlePttUp}
+                interimText={voice.interimText}
+                assistantCaption={assistantCaption}
+                onLeave={endCall}
+              />
+            )}
+            {/* macOS permission explainers (mic / camera / input monitoring) */}
+            <PermissionDialog
+              kind={permissionDialog}
+              onOpenChange={(open) => {
+                if (!open) setPermissionDialog(null)
+              }}
+              onRetry={() => void window.ipc.invoke('ptt:retryHook', null).catch(() => { /* Best effort: the banner stays and offers Retry again */ })}
+            />
+            {/* Mascot-guided product tour */}
+            {tourActive && (
+              <ProductTour
+                onClose={() => setTourActive(false)}
+                onNavigate={handleTourNavigate}
+                ttsAvailable={ttsAvailable}
+                ttsState={tts.state}
+                speak={tts.speak}
+                speakUrl={tts.speakUrl}
+                cancelSpeech={tts.cancel}
+                getLevel={tts.getLevel}
+              />
+            )}
+            {/* The panel and the rail both sit below the titlebar band
+                (2026-10-21/22); this keeps the band over them draggable. */}
+            <div
+              aria-hidden="true"
+              className="titlebar-drag-region fixed left-0 top-0 z-20 h-10"
+              style={{ width: appMode === 'local' && localSidebarOpen ? 'var(--sidebar-width)' : 0 }}
+            />
+            {/* Rendered last so their no-drag regions paint over the drag regions. */}
+            <TitlebarControls
+              // Full screen hides the traffic lights, so the controls take
+              // their place, in line with the sidebar's icons (2026-10-21).
+              leftInsetPx={isMac && !fullScreen ? MACOS_TRAFFIC_LIGHTS_RESERVED_PX : 8}
+              onWidthChange={setTitlebarControlsWidthPx}
+            />
+            {SPACES_ENABLED && <AppModeTabs mode={appMode} onSelect={selectAppMode} />}
+          </SidebarProvider>
+        </div>
+        <CommandPalette
+          open={isSearchOpen}
+          onOpenChange={(o) => { setIsSearchOpen(o); if (!o) setSearchDefaultScope(undefined) }}
+          defaultScope={searchDefaultScope}
+          chats={chatRuns}
+          notes={paletteNotes}
+          onNavigate={handlePaletteNavigate}
+        />
+      </SidebarSectionProvider>
+      <Toaster />
+      {confirmDialog}
+      <UpdateCard />
+      <CreditCelebration />
+      <BillingErrorDialog
+        open={billingErrorOpen}
+        match={billingErrorMatch}
+        onOpenChange={setBillingErrorOpen}
+      />
+      <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
+      {/* The one host for Create / Join a server (lib/server-dialog.ts): whatever
+          opened it, a finished dialog lands in the org — the joined space, or
+          the server's landing space. */}
+      <ServerDialogs
+        onDone={(orgId, spaceId) => {
+          const org = getSpacesOrgs().find((o) => o.id === orgId)
+          const landing = spaceId ?? (org ? serverLandingSpaceId(org) : '')
+          void navigateToViewRef.current(landing ? { type: 'spaces', orgId, spaceId: landing, rail: { kind: 'general' } } : { type: 'spaces' })
+        }}
+      />
+      <SettingsDialog
+        open={shortcutSettingsOpen}
+        onOpenChange={setShortcutSettingsOpen}
+        defaultTab="shortcuts"
+      />
+      {/* Application menu: Settings… / Help > Keyboard Shortcuts… */}
+      <SettingsDialog
+        open={menuSettings.open}
+        onOpenChange={(open) => setMenuSettings((s) => ({ ...s, open }))}
+        defaultTab={menuSettings.tab}
+      />
+      <SettingsDialog
+        open={voiceSetupOpen}
+        onOpenChange={setVoiceSetupOpen}
+        defaultTab="account"
+      />
+      <OnboardingModal
+        open={showOnboarding}
+        onComplete={handleOnboardingComplete}
+      />
+      <ComposioGoogleMigrationModal
+        open={showComposioGoogleMigration}
+        onOpenChange={setShowComposioGoogleMigration}
+        onReconnect={() => {
+          // Trigger the rowboat-mode Google connect flow. With no credentials
+          // and the user signed in to Rowboat, the main process opens the
+          // webapp `/oauth/google/start` URL. The deep link returns and
+          // completeRowboatGoogleConnect persists the tokens.
+          void window.ipc.invoke('oauth:connect', { provider: 'google' })
+        }}
+      />
+      {!showOnboarding && (
+        <ModelRecommendationUpdateModal
+          update={recommendationUpdate}
+          onClose={() => setRecommendationUpdate(null)}
+        />
+      )}
+      <GoogleDocPickerDialog
+        open={googleDocPickerOpen}
+        targetFolder={googleDocPickerTargetFolder}
+        onOpenChange={setGoogleDocPickerOpen}
+        onImported={(path) => {
+          const parentPath = path.split('/').slice(0, -1).join('/') || 'knowledge'
+          setExpandedPaths(prev => new Set([...prev, parentPath]))
+          void loadDirectory().then(setTree)
+          navigateToFile(path)
+        }}
+      />
+      <NewPresentationDialog
+        open={newPresentationOpen}
+        targetFolder={newPresentationTargetFolder}
+        onOpenChange={setNewPresentationOpen}
+        onCreated={(path) => {
+          const parentPath = path.split('/').slice(0, -1).join('/') || 'knowledge'
+          setExpandedPaths(prev => new Set([...prev, parentPath]))
+          void loadDirectory().then(setTree)
+          navigateToFile(path)
+        }}
+      />
+      <Dialog open={showMeetingPermissions} onOpenChange={setShowMeetingPermissions}>
+        <DialogContent size="lg" showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>Screen recording permission required</DialogTitle>
+            <DialogDescription>
+              Rowboat needs <strong>Screen Recording</strong> permission to capture meeting audio from other apps (Zoom, Meet, etc.). This feature won't work without it.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 text-base text-muted-foreground">
+            <p>To enable this:</p>
+            <ol className="list-decimal list-inside space-y-1.5">
+              <li>Open <strong>System Settings</strong> → <strong>Privacy & Security</strong> → <strong>Screen Recording</strong></li>
+              <li>Toggle on <strong>Rowboat</strong></li>
+              <li>You may need to restart the app after granting permission</li>
+            </ol>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowMeetingPermissions(false)}>Cancel</Button>
+            <Button variant="outline" onClick={() => { void handleOpenScreenRecordingSettings() }}>Open System Settings</Button>
+            <Button onClick={() => { void handleCheckPermissionAndRetry() }} disabled={checkingPermission}>
+              {checkingPermission ? 'Checking...' : 'Check Again'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </TooltipProvider>
+    </OpenBrowserContext.Provider>
+  )
+}
+
+export default App

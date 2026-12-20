@@ -1,0 +1,185 @@
+/* Cascade layers (2026-12-11, "theme hygiene" in rowboat): the one order, stated
+   first in every stylesheet so it holds whichever loads first. See styles/theme.css. */
+@layer theme, base, vendor, components, utilities, overrides;
+/* Spaces rich-text body: drafts use the same type scale as posted messages. */
+
+@layer components {
+.space-composer {
+  max-height: 10rem; /* the textarea's max-h-40 */
+  overflow-y: auto;
+}
+
+/* The inline message editor grows further than the send box — Slack's cap:
+   half the window, then the box scrolls internally. */
+.space-composer.space-composer-edit {
+  max-height: 50vh;
+}
+
+.space-composer .ProseMirror {
+  outline: none;
+  min-height: 3.5rem;
+  padding: 10px 12px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--text-base);
+  line-height: 22px;
+  word-break: break-word;
+}
+
+.space-composer .ProseMirror p {
+  margin: 2px 0;
+}
+
+.space-composer .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  color: var(--muted-foreground);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.space-composer .ProseMirror h1,
+.space-composer .ProseMirror h2,
+.space-composer .ProseMirror h3 {
+  margin: 4px 0 2px;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.space-composer .ProseMirror ul,
+.space-composer .ProseMirror ol {
+  margin: 2px 0;
+  padding-left: 22px;
+}
+
+.space-composer .ProseMirror ul {
+  list-style: disc;
+}
+
+.space-composer .ProseMirror ol {
+  list-style: decimal;
+}
+
+.space-composer .ProseMirror li {
+  margin: 1px 0;
+}
+
+.space-composer .ProseMirror li > p {
+  margin: 0;
+}
+
+.space-composer .ProseMirror blockquote {
+  margin: 2px 0;
+  padding-left: 12px;
+  border-left: 4px solid var(--border);
+  color: var(--muted-foreground);
+}
+
+.space-composer .ProseMirror a {
+  color: var(--stream-link, var(--primary));
+  text-decoration: underline;
+}
+
+.space-composer .ProseMirror s {
+  opacity: 0.8;
+}
+
+.space-composer .ProseMirror code {
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: var(--muted);
+  font-family: var(--font-code);
+  font-size: var(--text-sm);
+}
+
+.space-composer .ProseMirror pre {
+  margin: 4px 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+
+.space-composer .ProseMirror pre code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+}
+
+.space-composer .ProseMirror img {
+  max-height: 8rem;
+  border-radius: var(--radius-sm);
+}
+
+/* A mention pill inside the composer (MentionNode) — one atom, one backspace. */
+.composer-mention {
+    border-radius: var(--radius-xs);
+    padding: 1px 3px;
+    font-weight: 500;
+    background: var(--stream-mention-wash);
+    color: var(--stream-link);
+    white-space: nowrap;
+}
+
+/* 2026-12-05: drawn by mention-view.tsx. An agent's pill is split, its caret
+   opening the agent's options for this message (agent-chip.tsx); a dot on the
+   caret marks picks made. Both halves stretch to one height inside the line. */
+.composer-mention-chip {
+    display: inline-flex;
+    align-items: stretch;
+    vertical-align: baseline;
+    white-space: nowrap;
+}
+
+.composer-mention-chip > .composer-mention {
+    padding: 0 3px;
+    line-height: 20px;
+}
+
+.composer-mention-chip > .composer-mention:has(+ .composer-mention-caret) {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}
+
+.composer-mention-caret {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin: 0;
+    padding: 0 3px 0 2px;
+    border: 0;
+    border-left: 1px solid color-mix(in srgb, var(--stream-link) 22%, transparent);
+    border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+    background: var(--stream-mention-wash);
+    color: var(--stream-link);
+    cursor: pointer;
+}
+
+.composer-mention-caret:hover,
+.composer-mention-caret[data-state='open'] {
+    background: color-mix(in srgb, var(--stream-link) 16%, var(--stream-mention-wash));
+}
+
+.composer-mention-caret:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+}
+
+.composer-mention-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: var(--radius-full);
+    background: currentColor;
+}
+} /* @layer components */
+
+@layer overrides {
+/* Over ProseMirror's own base CSS (a selected node's blue #8cf outline), which the
+   docx viewer loads unlayered and so would outrank the components layer. */
+.space-composer .ProseMirror img.ProseMirror-selectednode {
+  outline: 2px solid var(--ring);
+}
+}

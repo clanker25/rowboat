@@ -1,0 +1,215 @@
+import { useState } from 'react'
+import { Copy, Globe, PanelLeftClose, Plus, X } from 'lucide-react'
+
+import type { BrowserTabState } from '@x/shared/dist/browser-control.js'
+
+import { cn } from '@/lib/utils'
+import { Count } from '@/components/kit/badge'
+import { IconButton, RowButton } from '@/components/kit/button'
+import { PaneHeader, Spinner } from '@/components/kit/page'
+import { List, ListRow, ListRowActions, ListRowTarget } from '@/components/kit/list'
+import { toast } from '@/components/kit/toast'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/kit/context-menu'
+
+// The browser's edge rail: vertical tabs, following the Spaces rail pattern
+// (spaces/space-rail.tsx) — a plain sticky sidebar that collapses to a 28px
+// edge strip. Starts collapsed; clicking the strip opens it, the header
+// button collapses it back. No hover behavior — the rail moves only on
+// explicit clicks. Open/closed state lives in BrowserPane (persisted), the
+// same way the Spaces rail's lives in SpacesView.
+
+const RAIL_OPEN_WIDTH = 240
+const RAIL_STRIP_WIDTH = 28
+/** The collapsed strip previews at most this many favicons; the count pill carries the rest. */
+const STRIP_FAVICON_PREVIEW = 6
+
+export const getBrowserTabTitle = (tab: BrowserTabState) => {
+  const title = tab.title.trim()
+  if (title) return title
+  const url = tab.url.trim()
+  if (!url) return 'New tab'
+  try {
+    const parsed = new URL(url)
+    return parsed.hostname || parsed.href
+  } catch {
+    return url.replace(/^https?:\/\//i, '') || 'New tab'
+  }
+}
+
+/**
+ * Favicon slot: spinner while the page loads, the page's icon once reported,
+ * a globe when there is none (or the icon URL failed to fetch).
+ */
+function TabFavicon({ tab, className }: { tab: BrowserTabState; className?: string }) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  if (tab.loading) {
+    return <Spinner size="md" className={cn('text-muted-foreground', className)} />
+  }
+  const src = tab.favicon
+  if (src || src !== failedSrc) {
+    return (
+      <img
+        src={src}
+        alt=""
+        className={cn('size-4 shrink-0', className)}
+        onError={() => setFailedSrc(src)}
+      />
+    )
+  }
+  return <Globe className={cn('size-4 shrink-0 text-muted-foreground', className)} />
+}
+
+export function BrowserTabRail({
+  tabs,
+  activeTabId,
+  open,
+  onTogglePin,
+  onSwitchTab,
+  onCloseTab,
+  onCloseOtherTabs,
+  onReloadTab,
+  onDuplicateTab,
+  onNewTab,
+}: {
+  tabs: BrowserTabState[]
+  activeTabId: string | null
+  open: boolean
+  onTogglePin: () => void
+  onSwitchTab: (tabId: string) => void
+  onCloseTab: (tabId: string) => void
+  onCloseOtherTabs: (tabId: string) => void
+  onReloadTab: (tabId: string) => void
+  onDuplicateTab: (url: string) => void
+  onNewTab: () => void
+}) {
+  const copyUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url)
+      toast.success('URL copied')
+    } catch {
+      toast.error('Could not copy URL')
+    }
+  }
+  return (
+    <aside
+      style={{ width: open ? RAIL_OPEN_WIDTH : RAIL_STRIP_WIDTH, transition: 'width 200ms cubic-bezier(0.2,0,0,1)' }}
+      className={cn(
+        'relative z-10 shrink-0 min-h-0 overflow-hidden flex flex-col',
+        // Same layering as the Spaces rail: a step lighter than the main
+        // sidebar when open, flush with the canvas when collapsed.
+        open ? 'border-r border-border bg-ground-soft' : 'border-r border-border bg-background',
+      )}
+    >
+      {!open ? (
+        // The collapsed edge strip: click to reopen. Deliberately not
+        // hover-triggered — the rail appears only on an explicit act.
+        <RowButton
+          type="button"
+          onClick={onTogglePin}
+          title="Show tabs"
+          className="flex flex-1 flex-col items-center gap-2.5 py-3.5"
+        >
+          {tabs.slice(0, STRIP_FAVICON_PREVIEW).map((tab) => (
+            <span
+              key={tab.id}
+              className={cn(
+                'flex size-5 items-center justify-center rounded-xs',
+                tab.id === activeTabId && 'bg-accent ring-1 ring-border',
+              )}
+            >
+              <TabFavicon tab={tab} className="size-[15px]" />
+            </span>
+          ))}
+          <div className="w-px flex-1 bg-border/70" />
+          {tabs.length > 0 && (
+            <Count value={tabs.length} max={999} />
+          )}
+        </RowButton>
+      ) : (
+        // Inner content is fixed at the open width so rows don't reflow mid-slide.
+        <div className="flex h-full w-[240px] flex-col">
+          <PaneHeader className="gap-1 pl-3 pr-1.5">
+            <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">Tabs</span>
+            <IconButton
+              type="button"
+              size="sm"
+              onClick={onNewTab}
+              tooltip="New tab"
+              label="New browser tab"
+            >
+              <Plus />
+            </IconButton>
+            <IconButton
+              type="button"
+              size="sm"
+              onClick={onTogglePin}
+              tooltip="Collapse — reopen from the edge strip"
+              label="Collapse — reopen from the edge strip"
+            >
+              <PanelLeftClose />
+            </IconButton>
+          </PaneHeader>
+
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2">
+            {/* A kit list (2026-12-10, "pages look the same"): the close button is a
+                button of its own, reached from the keyboard, where it was a span with
+                role="button" inside the tab's button. */}
+            <List variant="plain" aria-label="Tabs">
+            {tabs.map((tab) => {
+              const title = getBrowserTabTitle(tab)
+              return (
+                <ContextMenu key={tab.id}>
+                  <ContextMenuTrigger asChild>
+                    <ListRow size="sm" selected={tab.id === activeTabId} title={title} className="h-8 shrink-0 gap-2 py-0 text-sm">
+                      <ListRowTarget
+                        onClick={() => onSwitchTab(tab.id)}
+                        className={cn('flex min-w-0 flex-1 items-center gap-2', tab.id === activeTabId ? 'font-medium text-foreground' : 'text-foreground')}
+                      >
+                        <TabFavicon tab={tab} />
+                        <span className="min-w-0 flex-1 truncate">{title}</span>
+                      </ListRowTarget>
+                      {/* Main refuses to close the last tab, so don't offer it (same as the old strip). */}
+                      {tabs.length > 1 && (
+                        <ListRowActions reveal>
+                          <IconButton type="button" size="xs" label="Close tab" onClick={() => onCloseTab(tab.id)}>
+                            <X className="size-3" />
+                          </IconButton>
+                        </ListRowActions>
+                      )}
+                    </ListRow>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <ContextMenuItem onSelect={() => onReloadTab(tab.id)}>Reload</ContextMenuItem>
+                    <ContextMenuItem
+                      disabled={!tab.url.trim() || /^(javascript:|file:\/\/|chrome:\/\/|chrome-extension:\/\/)/i.test(tab.url.trim())}
+                      onSelect={() => onDuplicateTab(tab.url)}
+                    >Duplicate tab</ContextMenuItem>
+                    <ContextMenuItem disabled={!tab.url.trim()} onSelect={() => { void copyUrl(tab.url) }}>
+                      <Copy /> Copy URL
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem disabled={tabs.length <= 1} onSelect={() => onCloseTab(tab.id)}>
+                      Close tab
+                    </ContextMenuItem>
+                    <ContextMenuItem disabled={tabs.length <= 1} onSelect={() => onCloseOtherTabs(tab.id)}>
+                      Close other tabs
+                    </ContextMenuItem>
+                  </ContextMenuContent>
+                </ContextMenu>
+              )
+            })}
+            </List>
+            <RowButton
+              type="button"
+              onClick={onNewTab}
+              className="flex h-8 shrink-0 items-center gap-2 px-2 text-sm text-muted-foreground"
+            >
+              <Plus className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">New tab</span>
+            </RowButton>
+          </div>
+        </div>
+      )}
+    </aside>
+  )
+}
