@@ -1,0 +1,127 @@
+import { useState } from 'react'
+import { BarChart3, MoreHorizontal } from 'lucide-react'
+
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/kit/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/kit/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/kit/tooltip'
+import { IconButton } from '@/components/kit/button'
+import type { TokenUsage } from '@/lib/chat-conversation'
+import { formatTokenCount, totalTokensOf } from '@/lib/token-usage'
+
+type TokenUsageMenuProps = {
+  usage: TokenUsage
+  scope: 'turn' | 'session'
+  modelCallCount?: number
+  className?: string
+  align?: 'start' | 'center' | 'end'
+}
+
+export function TokenUsageMenu({
+  usage,
+  scope,
+  modelCallCount,
+  className,
+  align = 'center',
+}: TokenUsageMenuProps) {
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const title = `Token usage for this ${scope}`
+
+  return (
+    <>
+      {scope === 'session' ? (
+        // Header placement: a ghost icon button matching its siblings — hover
+        // explains it, click opens the stats dialog directly.
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <IconButton
+              type="button"
+              size="lg"
+              onClick={() => setDialogOpen(true)}
+              className={className}
+              label="View token usage"
+            >
+              <BarChart3 strokeWidth={1.8} />
+            </IconButton>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">View token usage</TooltipContent>
+        </Tooltip>
+      ) : (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <IconButton
+              type="button"
+              size="sm"
+              className={className}
+              label={`${title} options`}
+            >
+              <MoreHorizontal strokeWidth={1.8} />
+            </IconButton>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align={align} className="w-44">
+            <DropdownMenuItem onSelect={() => setDialogOpen(true)}>
+              <BarChart3 className="size-4" />
+              View token usage
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+
+      <TokenUsageDialog usage={usage} scope={scope} modelCallCount={modelCallCount} open={dialogOpen} onOpenChange={setDialogOpen} />
+    </>
+  )
+}
+
+/** The usage breakdown on its own, for a menu item to open (the chat
+ *  header's ⋯ menu, 2026-10-22). */
+export function TokenUsageDialog({ usage, scope, modelCallCount, open, onOpenChange }: {
+  usage: TokenUsage
+  scope: 'turn' | 'session'
+  modelCallCount?: number
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const totalText = `${formatTokenCount(totalTokensOf(usage))} tokens`
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent size="sm">
+        <DialogHeader>
+          <DialogTitle>Token usage for this {scope}</DialogTitle>
+          <DialogDescription>{totalText}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-2">
+          <UsageRow label="Input tokens" value={usage.inputTokens} />
+          <UsageRow label="Output tokens" value={usage.outputTokens} />
+          <UsageRow label="Cached input tokens" value={usage.cachedInputTokens} />
+          <UsageRow label="Reasoning tokens" value={usage.reasoningTokens} />
+          {modelCallCount !== undefined && modelCallCount > 0 && (
+            <div className="flex items-center justify-between gap-3 border-t border-border pt-2 text-base">
+              <span className="text-muted-foreground">Model calls</span>
+              <span className="tabular-nums">{modelCallCount}</span>
+            </div>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function UsageRow({ label, value }: { label: string; value: number | undefined }) {
+  if (!value) return null
+  return (
+    <div className="flex items-center justify-between gap-3 text-base">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="tabular-nums">{formatTokenCount(value)}</span>
+    </div>
+  )
+}

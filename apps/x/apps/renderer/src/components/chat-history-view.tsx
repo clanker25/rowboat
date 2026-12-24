@@ -1,0 +1,489 @@
+import { useProjects } from '@/hooks/use-projects'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ExternalLink, MessagesSquare, MoreVertical, Pencil, SearchIcon, SquarePen, Trash2 } from 'lucide-react'
+import type { SessionOrigin, SpaceThreadOrigin } from '@x/shared/src/origins.js'
+import { isChatListSession } from '@x/shared/src/sessions.js'
+
+import { Button, IconButton } from '@/components/kit/button'
+import { Badge } from '@/components/kit/badge'
+import { Input } from '@/components/kit/input'
+import { Segmented } from '@/components/kit/segmented'
+import { EmptyState, Page } from '@/components/kit/page'
+import { List, ListHeader, ListRow, ListRowActions, ListRowTarget } from '@/components/kit/list'
+import { cn } from '@/lib/utils'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@/components/kit/context-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/kit/dropdown-menu'
+import { formatRelativeTime } from '@/lib/relative-time'
+import { avatarIndex } from '@/lib/spaces-presentation'
+import { findSpace, useSpacesOrgs, type OrgWithSpaces } from '@/hooks/use-spaces'
+import { ConfirmDialog } from '@/components/kit/confirm-dialog'
+
+type Run = {
+  id: string
+  title?: string
+  createdAt: string
+  modifiedAt: string
+  agentId: string
+  /** Set when something outside the runtime owns the session (a space thread). */
+  origin?: SessionOrigin
+}
+
+type ChatHistoryViewProps = {
+  /** EVERY session, owned or not — this pane is where owned sessions become reachable. */
+  runs: Run[]
+  currentRunId?: string | null
+  processingRunIds?: Set<string>
+  onSelectRun: (runId: string) => void
+  onOpenInNewTab?: (runId: string) => void
+  onRenameRun?: (runId: string, title: string) => void
+  onDeleteRun: (runId: string) => Promise<void> | void
+  onNewChat?: () => void
+  onOpenSearch?: () => void
+  /** Jump to the thread that owns a space-thread session. */
+  onOpenSpaceThread?: (origin: SpaceThreadOrigin) => void
+}
+
+// ---------------------------------------------------------------------------
+// Two lists, never merged: the person's own assistant chats, and Mentions —
+// the sessions the @rowboat mention machinery owns, one per space thread.
+// The header tab picks which; in Mentions the chips narrow to one space.
+// Names come from the live org roster when it is loaded (renames, DM display
+// names) and fall back to what the session recorded at creation.
+// ---------------------------------------------------------------------------
+
+type HistoryTab = 'chats' | 'mentions'
+
+const HISTORY_TAB_KEY = 'chat-history.tab'
+
+function readHistoryTab(): HistoryTab {
+  try {
+    return localStorage.getItem(HISTORY_TAB_KEY) === 'mentions' ? 'mentions' : 'chats'
+  } catch {
+    return 'chats'
+  }
+}
+
+function spaceKey(origin: SpaceThreadOrigin): string {
+  return `${origin.orgId}/${origin.spaceId}`
+}
+
+/** A stable colour per space so its chip reads the same everywhere in the list: an identity role, picked
+ *  the way Spaces picks an avatar's (2026-12-07, consistent-ui theme). */
+function spaceColor(key: string): string {
+  return `var(--identity-${avatarIndex(key) + 1})`
+}
+
+interface SpaceFacet {
+  key: string
+  origin: SpaceThreadOrigin
+  /** Space name, or the other person's name for a DM. */
+  label: string
+  orgName?: string
+  isDirect: boolean
+  count: number
+  latestMs: number
+}
+
+function resolveSpace(origin: SpaceThreadOrigin, orgs: OrgWithSpaces[]): Pick<SpaceFacet, 'label' | 'orgName' | 'isDirect'> {
+  const org = orgs.find((o) => o.id === origin.orgId)
+  if (!org) return { label: origin.spaceName, isDirect: false }
+  const space = findSpace(org, origin.spaceId)
+  const isDirect = org.directs.some((s) => s.id === origin.spaceId)
+  const label = isDirect
+    ? (org.directLabels[origin.spaceId] ?? space?.name ?? origin.spaceName)
+    : (space?.name ?? origin.spaceName)
+  return { label, orgName: org.name, isDirect }
+}
+
+function SpaceDot({ color, className }: { color: string; className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn('inline-block size-2 shrink-0 rounded-full', className)}
+      style={{ backgroundColor: color }}
+    />
+  )
+}
+
+/** The chip on a row: which space (and DM-ness) a thread session belongs to, and whose org. */
+function SpaceChip({ facet }: { facet: SpaceFacet }) {
+  return (
+    <Badge
+      variant="outline"
+      size="md"
+      pill
+      className="max-w-[280px]"
+      title={facet.orgName ? `${facet.label} · ${facet.orgName}` : facet.label}
+    >
+      <SpaceDot color={spaceColor(facet.key)} />
+      {facet.isDirect && <span className="text-muted-foreground">DM</span>}
+      <span className="truncate text-ink-secondary">{facet.label}</span>
+      {facet.orgName && <span className="truncate text-muted-foreground">· {facet.orgName}</span>}
+    </Badge>
+  )
+}
+
+/** A filter chip in the facet row: one space, its org, and its thread count. */
+function FacetChip({
+  facet,
+  selected,
+  onClick,
+}: {
+  facet: SpaceFacet
+  selected: boolean
+  onClick: () => void
+}) {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      pill
+      onClick={onClick}
+      aria-pressed={selected}
+      className="max-w-[260px]"
+    >
+      <SpaceDot color={spaceColor(facet.key)} />
+      {facet.isDirect && <span className="text-2xs uppercase tracking-wide text-muted-foreground">DM</span>}
+      <span className="truncate font-medium">{facet.label}</span>
+      {facet.orgName && (
+        <span className="truncate text-muted-foreground">· {facet.orgName}</span>
+      )}
+      <span className="tabular-nums text-muted-foreground">{facet.count}</span>
+    </Button>
+  )
+}
+
+function recencyMs(run: Run): number {
+  const ms = new Date(run.modifiedAt).getTime()
+  return Number.isNaN(ms) ? 0 : ms
+}
+
+export function ChatHistoryView({
+  runs,
+  currentRunId,
+  processingRunIds,
+  onSelectRun,
+  onOpenInNewTab,
+  onRenameRun,
+  onDeleteRun,
+  onNewChat,
+  onOpenSearch,
+  onOpenSpaceThread,
+}: ChatHistoryViewProps) {
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null)
+  const [renamingId, setRenamingId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [tab, setTab] = useState<HistoryTab>(readHistoryTab)
+  // Mentions only: narrow to one space (its facet key); null = every space.
+  const [spaceFilter, setSpaceFilter] = useState<string | null>(null)
+  const { orgs } = useSpacesOrgs()
+  const { projects } = useProjects()
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(HISTORY_TAB_KEY, tab)
+    } catch {
+      // per-viewer convenience only
+    }
+  }, [tab])
+
+  const sortedRuns = useMemo(() => [...runs].sort((a, b) => recencyMs(b) - recencyMs(a)), [runs])
+
+  const chatRuns = useMemo(() => sortedRuns.filter(isChatListSession), [sortedRuns])
+  const threadRuns = useMemo(
+    () => sortedRuns.filter((r): r is Run & { origin: SpaceThreadOrigin } => r.origin?.kind === 'space_thread'),
+    [sortedRuns],
+  )
+
+  // One facet per space, from the sessions' own metadata: busiest first.
+  const facets = useMemo(() => {
+    const byKey = new Map<string, SpaceFacet>()
+    for (const run of threadRuns) {
+      const key = spaceKey(run.origin)
+      const existing = byKey.get(key)
+      if (existing) {
+        existing.count += 1
+        existing.latestMs = Math.max(existing.latestMs, recencyMs(run))
+        continue
+      }
+      byKey.set(key, { key, origin: run.origin, ...resolveSpace(run.origin, orgs), count: 1, latestMs: recencyMs(run) })
+    }
+    return [...byKey.values()].sort((a, b) => b.count - a.count || b.latestMs - a.latestMs || a.label.localeCompare(b.label))
+  }, [threadRuns, orgs])
+  const facetByKey = useMemo(() => new Map(facets.map((f) => [f.key, f])), [facets])
+
+  const hasThreads = threadRuns.length > 0
+  // The Mentions tab only exists once there is something to list; a remembered
+  // "mentions" pick with nothing to show falls back to chats.
+  const showMentions = tab === 'mentions' && hasThreads
+  // A filter whose space vanished (last thread deleted) reads as "all spaces"
+  // — derived, so no effect has to reset state.
+  const activeFacet = showMentions && spaceFilter ? facetByKey.get(spaceFilter) ?? null : null
+  const effectiveFilter = activeFacet ? activeFacet.key : null
+
+  const visibleRuns = useMemo(() => {
+    if (!showMentions) return chatRuns
+    if (activeFacet) return threadRuns.filter((r) => spaceKey(r.origin) === activeFacet.key)
+    return threadRuns
+  }, [showMentions, chatRuns, activeFacet, threadRuns])
+
+  const changeTab = useCallback((next: HistoryTab) => {
+    setTab(next)
+    setSpaceFilter(null)
+  }, [])
+
+  const startRename = useCallback((run: Run) => {
+    setRenameDraft(run.title || '')
+    setRenamingId(run.id)
+  }, [])
+
+  const commitRename = useCallback((runId: string) => {
+    const title = renameDraft.trim()
+    const current = runs.find((r) => r.id === runId)
+    setRenamingId(null)
+    if (!title || title === (current?.title ?? '')) return
+    onRenameRun?.(runId, title)
+  }, [renameDraft, runs, onRenameRun])
+
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+  const subtitle = (() => {
+    if (activeFacet) {
+      const where = activeFacet.isDirect ? `your DM with ${activeFacet.label}` : activeFacet.label
+      const org = activeFacet.orgName ? ` (${activeFacet.orgName})` : ''
+      return `${plural(activeFacet.count, 'thread', 'threads')} where Rowboat was mentioned in ${where}${org}, newest first.`
+    }
+    if (showMentions) {
+      return `${plural(threadRuns.length, 'thread', 'threads')} where Rowboat was mentioned across your spaces, newest first.`
+    }
+    if (chatRuns.length === 0) return 'Every conversation you have with the assistant shows up here.'
+    return `${plural(chatRuns.length, 'conversation', 'conversations')} with the assistant, newest first.`
+  })()
+
+  const empty = activeFacet
+    ? { title: 'No threads in this space yet' }
+    : hasThreads && !showMentions
+      ? { title: 'No assistant chats yet', hint: 'The Space chats tab lists the conversations Rowboat had inside your spaces.' }
+      : { title: 'No chats yet' }
+
+  const actions = (
+    <>
+      {hasThreads && <Segmented label="History view" value={showMentions ? 'mentions' : 'chats'} onChange={changeTab} options={[{ value: 'chats', label: 'Assistant chats' }, { value: 'mentions', label: 'Space chats', count: threadRuns.length }]} />}
+      {hasThreads && <span className="mx-1 h-5 w-px bg-border/70" aria-hidden="true" />}
+      {onOpenSearch && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onOpenSearch}
+        >
+          <SearchIcon className="size-4" />
+          <span>Search</span>
+        </Button>
+      )}
+      {onNewChat && (
+        <Button size="sm" onClick={onNewChat}>
+          <SquarePen className="size-4" />
+          New chat
+        </Button>
+      )}
+    </>
+  )
+
+  return (
+    <Page
+      title="Chat history"
+      description={subtitle}
+      actions={actions}
+      toolbar={showMentions && facets.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by space">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              pill
+              onClick={() => setSpaceFilter(null)}
+              aria-pressed={effectiveFilter === null}
+            >
+              All spaces
+            </Button>
+            <span className="mx-1 h-4 w-px bg-border/70" aria-hidden="true" />
+            {facets.map((facet) => (
+              <FacetChip
+                key={facet.key}
+                facet={facet}
+                selected={effectiveFilter === facet.key}
+                onClick={() => setSpaceFilter((prev) => (prev === facet.key ? null : facet.key))}
+              />
+            ))}
+          </div>
+        )}
+    >
+      {visibleRuns.length === 0 ? (
+        <EmptyState title={empty.title}>{empty.hint}</EmptyState>
+      ) : (
+        // The kit's list (2026-12-10, "pages look the same"): one hover and the selected
+        // look, where the row drew a faint wash under the button's own.
+        <List aria-label={showMentions ? 'Threads' : 'Conversations'}>
+          <ListHeader className="flex items-center gap-3">
+            <span className="min-w-0 flex-1">{showMentions ? 'Thread' : 'Conversation'}</span>
+            <span className="w-28 shrink-0 text-right">Last modified</span>
+            <span className="w-7 shrink-0" />
+          </ListHeader>
+
+          {visibleRuns.map((run) => {
+            const isActive = currentRunId === run.id
+            const isProcessing = processingRunIds?.has(run.id)
+            const threadOrigin = run.origin?.kind === 'space_thread' ? run.origin : null
+            const facet = threadOrigin ? facetByKey.get(spaceKey(threadOrigin)) ?? null : null
+            const openThread = threadOrigin && onOpenSpaceThread
+              ? () => onOpenSpaceThread(threadOrigin)
+              : null
+            return (
+              <ContextMenu key={run.id}>
+                <ContextMenuTrigger asChild>
+                  <ListRow selected={isActive} className={renamingId === run.id ? 'py-1.5' : undefined}>
+                    {renamingId === run.id ? (
+                        <Input
+                          variant="inline"
+                          size="sm"
+                          autoFocus
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              commitRename(run.id)
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault()
+                              setRenamingId(null)
+                            }
+                          }}
+                          onBlur={() => commitRename(run.id)}
+                          className="min-w-0 flex-1 text-base"
+                        />
+                    ) : (
+                      <>
+                        <ListRowTarget
+                          onClick={(e) => {
+                            if (e.metaKey && onOpenInNewTab) {
+                              onOpenInNewTab(run.id)
+                            } else {
+                              onSelectRun(run.id)
+                            }
+                          }}
+                          className="min-w-0 flex-1 truncate font-medium text-foreground"
+                        >
+                          {run.title || (threadOrigin ? '(Untitled thread)' : '(Untitled chat)')}
+                        </ListRowTarget>
+                        {projects.find((p) => p.chats.some((chat) => chat.id === run.id)) && <span className="rounded-xs bg-accent px-2 py-0.5 text-sm text-muted-foreground">{projects.find((p) => p.chats.some((chat) => chat.id === run.id))?.name}</span>}
+                        {facet && <SpaceChip facet={facet} />}
+                        <span className="w-28 shrink-0 text-right text-sm text-muted-foreground tabular-nums">
+                          {formatRelativeTime(run.modifiedAt)}
+                        </span>
+                        <ListRowActions reveal className="w-7 justify-center">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <IconButton
+                              type="button"
+                              label="Chat options"
+                              size="sm"
+                            >
+                              <MoreVertical className="size-4" />
+                            </IconButton>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-52">
+                            {openThread && (
+                              <DropdownMenuItem onClick={openThread}>
+                                <MessagesSquare className="mr-2 size-4" />
+                                Open thread in space
+                              </DropdownMenuItem>
+                            )}
+                            {onOpenInNewTab && (
+                              <DropdownMenuItem onClick={() => onOpenInNewTab(run.id)}>
+                                <ExternalLink className="mr-2 size-4" />
+                                Open in new tab
+                              </DropdownMenuItem>
+                            )}
+                            {(openThread || onOpenInNewTab) && <DropdownMenuSeparator />}
+                            {onRenameRun && (
+                              <DropdownMenuItem onClick={() => startRename(run)}>
+                                <Pencil className="mr-2 size-4" />
+                                Rename
+                              </DropdownMenuItem>
+                            )}
+                            {!isProcessing && (
+                              <DropdownMenuItem
+                                variant="destructive"
+                                onClick={() => setPendingDeleteId(run.id)}
+                              >
+                                <Trash2 className="mr-2 size-4" />
+                                Delete
+                              </DropdownMenuItem>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                        </ListRowActions>
+                      </>
+                    )}
+                  </ListRow>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="w-52">
+                  {openThread && (
+                    <ContextMenuItem onClick={openThread}>
+                      <MessagesSquare className="mr-2 size-4" />
+                      Open thread in space
+                    </ContextMenuItem>
+                  )}
+                  {onOpenInNewTab && (
+                    <ContextMenuItem onClick={() => onOpenInNewTab(run.id)}>
+                      <ExternalLink className="mr-2 size-4" />
+                      Open in new tab
+                    </ContextMenuItem>
+                  )}
+                  {(openThread || onOpenInNewTab) && <ContextMenuSeparator />}
+                  {onRenameRun && (
+                    <ContextMenuItem onClick={() => startRename(run)}>
+                      <Pencil className="mr-2 size-4" />
+                      Rename
+                    </ContextMenuItem>
+                  )}
+                  {!isProcessing && (
+                    <ContextMenuItem
+                      variant="destructive"
+                      onClick={() => setPendingDeleteId(run.id)}
+                    >
+                      <Trash2 className="mr-2 size-4" />
+                      Delete
+                    </ContextMenuItem>
+                  )}
+                </ContextMenuContent>
+              </ContextMenu>
+            )
+          })}
+        </List>
+      )}
+
+      {/* The kit's confirm (2026-12-10): it was a plain dialog of its own. */}
+      <ConfirmDialog open={!!pendingDeleteId} onOpenChange={(open) => { if (!open) setPendingDeleteId(null) }}
+        onConfirm={async () => { if (pendingDeleteId) await onDeleteRun(pendingDeleteId) }}
+        title="Delete this chat?"
+        description={runs.find((r) => r.id === pendingDeleteId)?.origin?.kind === 'space_thread'
+          ? 'Its conversation is deleted. The next @rowboat mention in the thread starts a fresh one.'
+          : 'It and its history are deleted.'}
+        confirmLabel="Delete" destructive />
+    </Page>
+  )
+}
